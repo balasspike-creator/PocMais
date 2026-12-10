@@ -90,7 +90,8 @@ export const findNearestWalkableMask = (
   clearance: Uint8Array | null,
   wx: number,
   wz: number,
-  maxRadiusCells?: number
+  maxRadiusCells?: number,
+  biasTarget?: WorldPoint | null
 ): GridCell => {
   const origin = worldToGrid(grid, wx, wz)
   if (isWalkableMask(grid, mask, origin.gx, origin.gz)) return origin
@@ -109,8 +110,9 @@ export const findNearestWalkableMask = (
 
         const wp = gridToWorld(grid, nx, nz)
         const clr = clearance ? clearance[nz * grid.cols + nx] : 0
-        // Slight bias toward cells with real corridor clearance rather than 1-cell cracks
-        const score = Math.hypot(wp.x - wx, wp.z - wz) - Math.min(8, clr) * 0.04
+        const goalBias = biasTarget ? Math.hypot(biasTarget.x - wp.x, biasTarget.z - wp.z) * 0.08 : 0
+        // Slight bias toward open corridors and direction of travel rather than snapping across thin walls
+        const score = Math.hypot(wp.x - wx, wp.z - wz) + goalBias - Math.min(8, clr) * 0.04
         if (score < bestScore) {
           bestScore = score
           best = {gx: nx, gz: nz}
@@ -698,7 +700,15 @@ const runAStarOnMask = (
   startWorld: WorldPoint,
   goalWorld: WorldPoint
 ): {points: WorldPoint[]; distance: number} | null => {
-  const start = findNearestWalkableMask(grid, mask, clearance, startWorld.x, startWorld.z)
+  const start = findNearestWalkableMask(
+    grid,
+    mask,
+    clearance,
+    startWorld.x,
+    startWorld.z,
+    undefined,
+    goalWorld
+  )
   const goal = findNearestWalkableMask(grid, mask, clearance, goalWorld.x, goalWorld.z)
 
   if (!isWalkableMask(grid, mask, start.gx, start.gz) || !isWalkableMask(grid, mask, goal.gx, goal.gz)) {
@@ -1084,9 +1094,11 @@ export class CorridorRouteTracker {
   }
 
   invalidateTargetOnly() {
+    this.waypoints = []
     this.lastStopKey = ''
     this.lastCalcAt = 0
     this.lastFrom = {x: Infinity, z: Infinity}
+    this.lastWalkablePos = null
     this.visualDirty = true
   }
 
@@ -1118,7 +1130,8 @@ export class CorridorRouteTracker {
         this.lastWalkablePos.x - camPos.x,
         this.lastWalkablePos.z - camPos.z
       )
-      if (anchorDist <= 4.0) {
+      const maxAnchorDist = stopChanged ? 1.0 : 1.5
+      if (anchorDist <= maxAnchorDist) {
         routeStart = this.lastWalkablePos
       }
     }

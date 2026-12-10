@@ -17,16 +17,17 @@ import type {
 
 // Kinematic & Sensor Constants
 export const ARM_LEVER_M = 0.32 // camera offset ahead of torso pivot while holding phone in AR
-export const STATIONARY_DEADBAND_M = 0.14 // 2D radial deadband preventing turn-in-place drift
+export const STATIONARY_DEADBAND_M = 0.18 // 2D radial deadband preventing turn-in-place & hand-sway drift
 export const START_SETTLE_MS = 900
 export const START_LOCK_MAX_MS = 8000
 export const POS_DEADZONE_M = 0.01
 
 // SLAM Continuity + Scale + Teleport Protection
-export const SLAM_INITIAL_SCALE = 0.54 // compensates typical indoor responsive over-scaling
-export const SLAM_MIN_SCALE = 0.25
-export const SLAM_MAX_SCALE = 1.15
-export const SLAM_MAX_SPEED_MPS = 1.65
+export const SLAM_INITIAL_SCALE = 0.4 // balanced conservative indoor responsive starting scale
+export const SLAM_MIN_SCALE = 0.16
+export const SLAM_MAX_SCALE = 1.1
+export const SLAM_UNCALIBRATED_SPEED_MPS = 0.82 // prevents 2m leaps before initial step calibration
+export const SLAM_MAX_SPEED_MPS = 1.05
 export const SLAM_TELEPORT_JUMP_M = 0.85 // single-frame discrete relocalization jump (never triggered by fast walk)
 export const SLAM_TELEPORT_VEL_MPS = 16.0 // explosive velocity guard paired with >0.38m spatial floor
 export const SLAM_RECOVERY_FRAMES = 5
@@ -36,23 +37,23 @@ export const SLAM_STAGNATED_VEL_MPS = 0.1
 export const GRAVITY = 9.81
 export const GRAVITY_ALPHA_FAST = 0.14
 export const STEP_FILTER_ALPHA = 0.4
-export const STEP_DEFAULT_THRESHOLD = 0.3
-export const STEP_MIN_THRESHOLD = 0.25
+export const STEP_DEFAULT_THRESHOLD = 0.24
+export const STEP_MIN_THRESHOLD = 0.21
 export const STEP_MAX_THRESHOLD = 0.72
-export const STEP_NEGATIVE_THRESHOLD = -0.15
-export const STEP_PEAK_TO_VALLEY_MIN = 0.38
-export const STEP_MIN_DURATION_MS = 110
+export const STEP_NEGATIVE_THRESHOLD = -0.13
+export const STEP_PEAK_TO_VALLEY_MIN = 0.36
+export const STEP_MIN_DURATION_MS = 115
 export const STEP_MAX_DURATION_MS = 680
-export const STEP_MIN_INTERVAL_MS = 320
+export const STEP_MIN_INTERVAL_MS = 350
 export const STEP_QUEUE_EXPIRY_MS = 1300
-export const STEP_GLIDE_SPEED_MPS = 1.25
+export const STEP_GLIDE_SPEED_MPS = 0.88
 
-export const ROT_LOCK_STEP_DPS = 95 // sustained 3D turn speed above this suppresses steps
-export const ROT_COOLDOWN_MS = 220
-export const SHAKE_MAGNITUDE_LIMIT = 4.2
-export const SHAKE_WINDOW_MS = 480
-export const SHAKE_DIRECTION_CHANGES = 4
-export const SHAKE_COOLDOWN_MS = 650
+export const ROT_LOCK_STEP_DPS = 65 // sustained 3D turn speed above this suppresses steps
+export const ROT_COOLDOWN_MS = 400
+export const SHAKE_MAGNITUDE_LIMIT = 2.2
+export const SHAKE_WINDOW_MS = 600
+export const SHAKE_DIRECTION_CHANGES = 3
+export const SHAKE_COOLDOWN_MS = 1100
 
 export const MAX_WALK_HEADING_RATE_RAD = (105 * Math.PI) / 180
 export const MAX_SMOOTH_DIR_RATE_RAD = (340 * Math.PI) / 180
@@ -99,6 +100,7 @@ export class PositioningEngine {
   slamMovedInStepWindow = 0
   lastScaleStepCount = 0
   lastScaleStepAt = 0
+  calibratedSteps = 0
   lastActiveSlamAt = 0 // last timestamp when healthy visual SLAM moved meaningfully (>0.25 m/s)
   navPos: Vec2 = {x: 0, z: 0} // final fused indoor position (SLAM + PDR correction)
   pdrCorr: Vec2 = {x: 0, z: 0} // integrated PDR-only delta when SLAM was stalled/limited
@@ -146,6 +148,8 @@ export class PositioningEngine {
   shakeScore = 0
   shakeUntil = 0
   lastStepAt = 0
+  lastMotionSampleAt = 0
+  wasUnstepped = false
   stepCount = 0
   pendingStepQueue: PendingStep[] = []
   recentStepTimes: number[] = []
@@ -175,6 +179,7 @@ export class PositioningEngine {
     this.slamMovedInStepWindow = 0
     this.lastScaleStepCount = 0
     this.lastScaleStepAt = 0
+    this.calibratedSteps = 0
     this.lastActiveSlamAt = 0
     this.navPos = {x: 0, z: 0}
     this.pdrCorr = {x: 0, z: 0}
@@ -207,6 +212,9 @@ export class PositioningEngine {
     this.hasLinearAcc = false
     this.gravEst = null
     this.gravMagBaseline = GRAVITY
+    this.lastStepAt = 0
+    this.lastMotionSampleAt = 0
+    this.wasUnstepped = false
     this.stepCount = 0
     this.initReady = false
     this.resetStepDetector()
@@ -261,6 +269,7 @@ export class PositioningEngine {
     blockedByUi: boolean
   }): boolean {
     const {now} = sample
+    this.lastMotionSampleAt = now
 
     if (
       sample.rotAlphaDps != null &&
@@ -338,7 +347,7 @@ export class PositioningEngine {
       sign !== 0 &&
       this.lastMotionSign !== 0 &&
       sign !== this.lastMotionSign &&
-      Math.abs(f) > 0.42
+      Math.abs(f) > 0.22
     ) {
       this.motionDirectionChanges++
     }
@@ -350,6 +359,8 @@ export class PositioningEngine {
       this.shakeScore = shaking ? 1 : 0
       if (shaking) {
         this.shakeUntil = now + SHAKE_COOLDOWN_MS
+        this.pendingStepQueue = []
+        this.recentStepTimes = []
       }
       this.motionDirectionChanges = 0
       this.shakeWindowStartedAt = now
@@ -363,6 +374,9 @@ export class PositioningEngine {
     ) {
       this.stepPhase = 'waiting'
       this.stepPeak = 0
+      if (this.motionMagnitudeFiltered > SHAKE_MAGNITUDE_LIMIT || now < this.shakeUntil) {
+        this.pendingStepQueue = []
+      }
       return false
     }
 
@@ -507,6 +521,7 @@ export class PositioningEngine {
       this.slamMovedInStepWindow = 0
       this.lastScaleStepCount = this.stepCount
       this.lastScaleStepAt = 0
+      this.calibratedSteps = 0
       this.lastActiveSlamAt = 0
       this.pdrCorr = {x: 0, z: 0}
       this.navPos = {x: c.x, z: c.z}
@@ -594,6 +609,7 @@ export class PositioningEngine {
       this.slamMovedInStepWindow = 0
       this.lastScaleStepCount = this.stepCount
       this.lastScaleStepAt = 0
+      this.calibratedSteps = 0
       this.lastActiveSlamAt = 0
       this.pdrCorr = {x: 0, z: 0}
       this.navPos = {...this.bodySlamPos}
@@ -657,32 +673,67 @@ export class PositioningEngine {
     } else {
       const slamHealthy = !isTeleport && !(this.trackingLimited && this.trackingReason === 'RELOCALIZING')
 
-      // Calibrate SLAM world scale against real human steps (~0.65m/step) so indoor `responsive`
-      // scaling (which often starts 2x-4x too fast) normalizes automatically to 1:1 meters.
+      // Calibrate SLAM world scale against real human steps (~0.65m/step) when walking cleanly
+      // (skipping sharp turns or shake bursts so arm arcs do not skew distance scale).
       if (input.modoPassos && this.stepCount > this.lastScaleStepCount) {
         const stepsAdded = this.stepCount - this.lastScaleStepCount
         this.lastScaleStepCount = this.stepCount
         if (
+          !this.wasUnstepped &&
           this.lastScaleStepAt > 0 &&
-          now - this.lastScaleStepAt <= 1400 &&
-          this.slamMovedInStepWindow > 0.15
+          now - this.lastScaleStepAt <= 2200 &&
+          this.slamMovedInStepWindow >= 0.22 &&
+          this.rotRateEmaDps < 38
         ) {
-          const rawPerStep = this.slamMovedInStepWindow / stepsAdded
-          const targetScale = clamp(this.stepLength / rawPerStep, SLAM_MIN_SCALE, SLAM_MAX_SCALE)
-          this.slamScale += (targetScale - this.slamScale) * 0.5
+          const expectedDist = clamp(stepsAdded * this.stepLength, 0.45, 2.2)
+          const targetScale = clamp(
+            expectedDist / this.slamMovedInStepWindow,
+            SLAM_MIN_SCALE,
+            SLAM_MAX_SCALE
+          )
+          this.slamScale += (targetScale - this.slamScale) * 0.42
+          this.calibratedSteps += stepsAdded
         }
         this.slamMovedInStepWindow = 0
         this.lastScaleStepAt = now
-      } else if (this.lastScaleStepAt > 0 && now - this.lastScaleStepAt > 1600) {
+      } else if (this.lastScaleStepAt > 0 && now - this.lastScaleStepAt > 2400) {
         this.slamMovedInStepWindow = 0
       }
 
-      // Symmetric 2D radial deadband around `slamAnchor`: sub-14cm turn-in-place sway
+      // Symmetric 2D radial deadband around `slamAnchor`: sub-18cm turn-in-place sway
       // or hand jitter inside the circle integrates 0 drift while real steps track immediately.
       let appliedSlamDist = 0
-      if (slamHealthy) {
-        const offX = targetBodyWorldX - this.slamAnchor.x
-        const offZ = targetBodyWorldZ - this.slamAnchor.z
+      const activelyShaking =
+        now < this.shakeUntil || this.motionMagnitudeFiltered > SHAKE_MAGNITUDE_LIMIT
+      // When motion sensors are active and no footstep has occurred in the last 1.9s,
+      // stretching the arm out (even if `responsive` SLAM exaggerates it to 2m) must not walk meters.
+      const unsteppedArmGuard =
+        input.modoPassos &&
+        this.lastMotionSampleAt > 0 &&
+        (this.lastStepAt === 0 || now - this.lastStepAt > 1900)
+
+      if (activelyShaking) {
+        this.pendingStepQueue = []
+      } else if (unsteppedArmGuard) {
+        this.wasUnstepped = true
+      } else if (slamHealthy) {
+        let curTargetX = targetBodyWorldX
+        let curTargetZ = targetBodyWorldZ
+        if (this.wasUnstepped) {
+          this.wasUnstepped = false
+          const bx = curTargetX - this.slamAnchor.x
+          const bz = curTargetZ - this.slamAnchor.z
+          const bDist = Math.hypot(bx, bz)
+          if (bDist > 0.2) {
+            const trim = bDist - 0.2
+            this.slamJumpOffset.x -= (bx / bDist) * trim
+            this.slamJumpOffset.z -= (bz / bDist) * trim
+            curTargetX = this.bodySlamPos.x + this.slamJumpOffset.x
+            curTargetZ = this.bodySlamPos.z + this.slamJumpOffset.z
+          }
+        }
+        const offX = curTargetX - this.slamAnchor.x
+        const offZ = curTargetZ - this.slamAnchor.z
         const offDist = Math.hypot(offX, offZ)
 
         if (offDist > 0.06 && this.pendingStepQueue.length > 0) {
@@ -693,20 +744,19 @@ export class PositioningEngine {
         }
 
         if (offDist > STATIONARY_DEADBAND_M) {
-          const rawPull = offDist - STATIONARY_DEADBAND_M
-          const scaledTarget = Math.min(rawPull * this.slamScale, SLAM_MAX_SPEED_MPS * safeDt)
-          // Never advance `slamAnchor` beyond actual excess so deadband disk tracks body tightly
-          const rawAdvance = Math.min(rawPull, scaledTarget / Math.max(0.25, this.slamScale))
+          const rawAdvance = offDist - STATIONARY_DEADBAND_M
+          const speedCap =
+            this.calibratedSteps < 2 ? SLAM_UNCALIBRATED_SPEED_MPS : SLAM_MAX_SPEED_MPS
           const dirX = offX / offDist
           const dirZ = offZ / offDist
           this.slamAnchor.x += dirX * rawAdvance
           this.slamAnchor.z += dirZ * rawAdvance
 
-          const scaledAdvance = rawAdvance * this.slamScale
+          const scaledAdvance = Math.min(rawAdvance * this.slamScale, speedCap * safeDt)
           this.slamScaleOffset.x += dirX * (scaledAdvance - rawAdvance)
           this.slamScaleOffset.z += dirZ * (scaledAdvance - rawAdvance)
 
-          if (this.lastScaleStepAt > 0 && now - this.lastScaleStepAt <= 1400) {
+          if (this.lastScaleStepAt > 0 && now - this.lastScaleStepAt <= 2200) {
             this.slamMovedInStepWindow += rawAdvance
           }
 
@@ -728,6 +778,7 @@ export class PositioningEngine {
       // only when SLAM has remained genuinely stagnant across a full step expiry window.
       if (
         input.modoPassos &&
+        !activelyShaking &&
         this.pendingStepQueue.length > 0 &&
         this.rotRateEmaDps < ROT_LOCK_STEP_DPS &&
         now - this.lastFastRotAt >= ROT_COOLDOWN_MS
@@ -735,7 +786,8 @@ export class PositioningEngine {
         while (this.recentStepTimes.length > 0 && now - this.recentStepTimes[0] > 1600) {
           this.recentStepTimes.shift()
         }
-        const confirmedCadence = this.trackingLimited || this.recentStepTimes.length >= 1
+        // Require at least 2 consecutive rhythmic steps in 1.6s so a single wrist bump/shake never moves meters
+        const confirmedCadence = this.recentStepTimes.length >= 2
         const slamStagnated =
           this.trackingLimited ||
           (this.slamSpeedEma < SLAM_STAGNATED_VEL_MPS &&

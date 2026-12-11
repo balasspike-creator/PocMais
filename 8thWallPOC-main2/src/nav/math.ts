@@ -118,12 +118,53 @@ export const safeClone = (obj: any, recursive?: boolean) => {
   }
 }
 
-export const vibrateDevice = (pattern: number | number[] = [180, 90, 180]) => {
+export const vibrateDevice = (pattern: number | number[] = [35, 55, 65]) => {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate(pattern)
     }
   } catch {
     // ignore unsupported vibration API
+  }
+}
+
+let sharedAudioCtx: AudioContext | null = null
+
+/** Unlocks a lightweight Web Audio context on initial user gesture (needed for iOS chimes). */
+export const unlockArrivalAudio = () => {
+  try {
+    const Ctor = (window as any).AudioContext || (window as any).webkitAudioContext
+    if (!Ctor) return
+    if (!sharedAudioCtx) sharedAudioCtx = new Ctor()
+    if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume()
+    }
+  } catch {
+    // ignore unsupported Web Audio
+  }
+}
+
+/** Plays a subtle two-note arrival chime (especially helpful on iOS where Vibration API is absent). */
+export const playArrivalChime = (isExit = false) => {
+  try {
+    const ctx = sharedAudioCtx
+    if (!ctx || ctx.state !== 'running') return
+    const now = ctx.currentTime
+    const notes = isExit ? [523.25, 659.25, 783.99] : [587.33, 880]
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(freq, now + idx * 0.09)
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.09)
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.24)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + idx * 0.09)
+      osc.stop(now + idx * 0.09 + 0.26)
+    })
+  } catch {
+    // ignore audio playback error
   }
 }

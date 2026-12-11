@@ -3,12 +3,18 @@ import {ArVisualsController} from './nav/ar-visuals'
 import {
   CorridorRouteTracker,
   STEERING_LOOKAHEAD_M,
+  computePathAStar,
   getSteeringWaypoint,
   hideBlockerObjectsOnly,
   optimizeProductStopsOrder,
   rebuildNavigationGridFromWorld,
 } from './nav/grid-astar'
-import {extractSwingWithoutY, vibrateDevice} from './nav/math'
+import {
+  extractSwingWithoutY,
+  playArrivalChime,
+  unlockArrivalAudio,
+  vibrateDevice,
+} from './nav/math'
 import {PositioningEngine} from './nav/positioning'
 import {
   QrScannerController,
@@ -72,6 +78,9 @@ const runtime = {
 
   smoothDist: -1,
   lastTickTime: 0,
+  lastOffRouteToastAt: 0,
+  nearPulseSentStopKey: '',
+  lastDrawerRefreshAt: 0,
 }
 
 const clearKeys = () => {
@@ -254,6 +263,7 @@ const selectStop = (index: number, isManual = false) => {
   const clamped = ((index % runtime.stops.length) + runtime.stops.length) % runtime.stops.length
   runtime.selectedStopIndex = clamped
   runtime.smoothDist = -1
+  runtime.nearPulseSentStopKey = ''
   routeTracker.invalidateTargetOnly()
   visuals.arrowYawReady = false
   visuals.logoYawReady = false
@@ -276,6 +286,7 @@ const resetExperience = () => {
   runtime.optimizedKeyOrder = []
   runtime.routeOptimizedGridVersion = -1
   runtime.forceReoptimizeAfterQR = true
+  runtime.nearPulseSentStopKey = ''
   positioning.stepCount = 0
   positioning.resetStepDetector()
   syncStepAndBannerUi()
@@ -284,6 +295,7 @@ const resetExperience = () => {
 }
 
 const closeScanner = () => {
+  qrScanner.awaitingStartCalib = false
   qrScanner.scannerOpen = false
   qrScanner.stopScanLoop()
   ui.closeScannerOverlay()
@@ -307,7 +319,7 @@ const calibrateAtStation = (station: QrStation | null) => {
     if (runtime.checkedInKeys.size === 0 && !runtime.userManuallySelectedStop) {
       runtime.forceReoptimizeAfterQR = true
     }
-    if (station) vibrateDevice([120])
+    if (station) vibrateDevice([35])
     ui.showToast(`Posição: ${calib.label} ✓`)
   }
   closeScanner()
@@ -502,6 +514,28 @@ const orientLogoForMinimap = (
   })
 }
 
+const computeDistanceToStop = (world: any, stop: ActiveStop | null, fromX: number, fromZ: number): number | null => {
+  if (!world || !stop) return null
+  try {
+    const tmp = ecs.math.vec3.zero()
+    world.transform.getWorldPosition(stop.eid, tmp)
+    return computePathAStar(runtime.navGrid, {x: fromX, z: fromZ}, {x: tmp.x, z: tmp.z}).distance
+  } catch {
+    return null
+  }
+}
+
+const refreshRouteDrawerDistances = (world: any) => {
+  const fromX = positioning.smoothReady ? positioning.displayPos.x : positioning.startPos?.x ?? 0
+  const fromZ = positioning.smoothReady ? positioning.displayPos.z : positioning.startPos?.z ?? 0
+  const distByKey: Record<string, number> = {}
+  for (const s of runtime.stops) {
+    const d = computeDistanceToStop(world, s, fromX, fromZ)
+    if (d != null) distByKey[s.key] = d
+  }
+  ui.renderRouteDrawer(runtime.stops, runtime.checkedInKeys, runtime.selectedStopIndex, distByKey)
+}
+
 const resetRuntimeOnAdd = () => {
   positioning.reset()
   routeTracker.reset()
@@ -529,6 +563,9 @@ const resetRuntimeOnAdd = () => {
   runtime.stepPermissionDenied = false
   runtime.smoothDist = -1
   runtime.lastTickTime = performance.now()
+  runtime.lastOffRouteToastAt = 0
+  runtime.nearPulseSentStopKey = ''
+  runtime.lastDrawerRefreshAt = 0
 }
 
 ecs.registerComponent({
@@ -635,15 +672,27 @@ ecs.registerComponent({
 
     installKeyboard()
     ui.create({
-      onSelectStop: (idx, manual) => selectStop(idx, manual),
+      onSelectStop: (idx, manual) => {
+        unlockArrivalAudio()
+        if (manual) vibrateDevice([12])
+        selectStop(idx, manual)
+      },
       onRequestStepPermission: requestStepPermission,
       shouldRequestStepPermission: () => runtime.stepPermissionNeeded,
-      onOpenScanner: () => openScanner(false),
+      onOpenScanner: () => {
+        unlockArrivalAudio()
+        vibrateDevice([12])
+        openScanner(false)
+      },
+      onCloseScanner: closeScanner,
       onStartScannerViewfinder: () => {
+        unlockArrivalAudio()
         ui.showScannerViewfinder()
         qrScanner.startScanLoop(calibrateAtStation)
       },
       onNextRecommended: () => {
+        unlockArrivalAudio()
+        vibrateDevice([12])
         const active = runtime.stops[runtime.selectedStopIndex]
         if (active?.isExit) {
           resetExperience()
@@ -652,6 +701,18 @@ ecs.registerComponent({
         }
       },
       onRestart: resetExperience,
+      onToggleMinimapExpand: (expanded) => {
+        vibrateDevice([12])
+        visuals.setMinimapExpanded(expanded)
+      },
+      onZoomMinimap: (factor) => {
+        vibrateDevice([12])
+        visuals.adjustMinimapZoom(factor)
+      },
+      onOpenRouteList: () => {
+        vibrateDevice([12])
+        refreshRouteDrawerDistances(world)
+      },
     })
     syncStepAndBannerUi()
   },
@@ -866,6 +927,7 @@ ecs.registerComponent({
       )
       runtime.selectedStopIndex = 0
       runtime.smoothDist = -1
+      runtime.lastDrawerRefreshAt = 0
       routeTracker.invalidateTargetOnly()
       ui.resetDirectionAndSignatures()
       visuals.arrowYawReady = false
@@ -891,6 +953,10 @@ ecs.registerComponent({
       runtime.selectedStopIndex,
       nextRecIdx !== runtime.selectedStopIndex ? runtime.stops[nextRecIdx] : null
     )
+    if (ui.routeDrawerOpen && now - runtime.lastDrawerRefreshAt > 750) {
+      runtime.lastDrawerRefreshAt = now
+      refreshRouteDrawerDistances(world)
+    }
 
     const activeStop = runtime.stops[runtime.selectedStopIndex] || runtime.stops[0]
     sceneTargets.forEach((t) => {
@@ -967,6 +1033,10 @@ ecs.registerComponent({
       stopKey,
       now
     )
+    if (route.offRouteRecalculated && now - runtime.lastOffRouteToastAt > 6000) {
+      runtime.lastOffRouteToastAt = now
+      ui.showToast(`Percurso atualizado para ${activeStop.brand}`)
+    }
 
     if (
       route.remainingPath.length >= 2 &&
@@ -994,6 +1064,16 @@ ecs.registerComponent({
       ? dist <= arrivalLimit || directDist <= 0.75
       : directDist <= arrivalLimit || dist <= arrivalLimit
     const nearTarget = arrivedNow || dist <= (distanciaVerde ?? 4)
+    ui.updateProximityHint(nearTarget && !arrivedNow)
+    if (
+      nearTarget &&
+      !arrivedNow &&
+      !qrScanner.awaitingStartCalib &&
+      runtime.nearPulseSentStopKey !== activeStop.key
+    ) {
+      runtime.nearPulseSentStopKey = activeStop.key
+      vibrateDevice([18])
+    }
 
     // 7. Synchronized single 3D AR arrow & minimap ribbon
     visuals.updateArrowChain(ecs, world, {
@@ -1049,12 +1129,14 @@ ecs.registerComponent({
         if (!runtime.exitReached) {
           runtime.exitReached = true
           positioning.resetStepDetector()
-          vibrateDevice()
+          vibrateDevice([40, 50, 40, 50, 85])
+          playArrivalChime(true)
           ui.showExitModal()
         }
       } else if (!runtime.checkedInKeys.has(activeStop.key)) {
         runtime.checkedInKeys.add(activeStop.key)
-        vibrateDevice()
+        vibrateDevice([35, 55, 65])
+        playArrivalChime(false)
         runtime.selectedStopIndex = ui.syncDropdownOptions(
           runtime.stops,
           runtime.checkedInKeys,
@@ -1062,13 +1144,19 @@ ecs.registerComponent({
         )
         const nIdx = getNextRecommendedStopIndex(runtime.selectedStopIndex)
         const nextStop = nIdx !== runtime.selectedStopIndex ? runtime.stops[nIdx] : null
+        const nextDist = computeDistanceToStop(world, nextStop, pose.camX, pose.camZ)
         ui.updateProductCard(
           runtime.stops,
           runtime.checkedInKeys,
           runtime.selectedStopIndex,
           nextStop
         )
-        ui.showProductCheckinTicket(activeStop, nextStop, nIdx === runtime.selectedStopIndex)
+        ui.showProductCheckinTicket(
+          activeStop,
+          nextStop,
+          nIdx === runtime.selectedStopIndex,
+          nextDist
+        )
       }
     }
 

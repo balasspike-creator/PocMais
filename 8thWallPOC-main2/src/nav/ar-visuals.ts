@@ -11,6 +11,7 @@ import {
 import type {ArrowRenderState, NavGrid, Quat4, Vec2, Vec3, WorldPoint} from './types'
 
 export const MINIMAP_HEIGHT_RATIO = 0.28
+export const MINIMAP_EXPANDED_RATIO = 0.44
 export const MAX_PIXEL_RATIO = 2
 
 // Single AR Arrow tuning
@@ -18,6 +19,7 @@ export const ARROW_YAW_DEADZONE_RAD = (4.5 * Math.PI) / 180
 export const ARROW_MAX_TURN_SPEED_RAD = 3.2 // responsive around corners without jitter
 export const ARROW_LOCK_DIST_M = 0.75
 export const ARROW_SCREEN_UP_OFFSET = -0.12
+export const ARROW_EXPANDED_UP_OFFSET = 0.28 // centers arrow cleanly above card when minimap is expanded
 export const ARROW_WAVE_SPEED = 1.15
 export const ARROW_MIN_VIEW_TILT_RAD = (28 * Math.PI) / 180
 export const ARROW_MAX_WORLD_TILT_RAD = (62 * Math.PI) / 180
@@ -52,6 +54,8 @@ export class ArVisualsController {
   arrowObject: any = null
   hiddenBlockerObjects: any[] = []
   minimapHeight = 12
+  minimapHeightRatio = MINIMAP_HEIGHT_RATIO
+  minimapZoomScale = 1
 
   pixelRatioCapAttempts = 0
   pixelRatioCapGaveUp = false
@@ -112,6 +116,15 @@ export class ArVisualsController {
   lastPinLeft = ''
   lastPinBottom = ''
 
+  setMinimapExpanded(expanded: boolean) {
+    this.minimapHeightRatio = expanded ? MINIMAP_EXPANDED_RATIO : MINIMAP_HEIGHT_RATIO
+    if (!expanded) this.minimapZoomScale = 1
+  }
+
+  adjustMinimapZoom(factor: number) {
+    this.minimapZoomScale = clamp(this.minimapZoomScale * factor, 0.65, 2.15)
+  }
+
   reset() {
     this.logoBaseSwing.clear()
     this.logoCenterLocal.clear()
@@ -134,6 +147,8 @@ export class ArVisualsController {
     this.hiddenBlockerObjects = []
     this.currentWaypointsCount = 0
     this.routeVisualFrom = {x: Infinity, z: Infinity}
+    this.minimapHeightRatio = MINIMAP_HEIGHT_RATIO
+    this.minimapZoomScale = 1
     this.lastPinLeft = ''
     this.lastPinBottom = ''
   }
@@ -370,7 +385,12 @@ export class ArVisualsController {
     if (!p.setaAR) return
 
     const distFront = p.distanciaSeta || 1.6
-    const upRatio = clamp(ARROW_SCREEN_UP_OFFSET + (p.alturaSeta || 0) * 0.25, -0.24, 0.14)
+    const expanded = this.minimapHeightRatio > MINIMAP_HEIGHT_RATIO + 0.05
+    const baseUpOffset = expanded ? ARROW_EXPANDED_UP_OFFSET : ARROW_SCREEN_UP_OFFSET
+    const targetUpRatio = clamp(baseUpOffset + (p.alturaSeta || 0) * 0.25, -0.24, 0.38)
+    const upRatio = this.arrowRender.ready
+      ? this.arrowRender.upRatio + (targetUpRatio - this.arrowRender.upRatio) * clamp(p.dt * 10, 0.08, 1)
+      : targetUpRatio
 
     let toNextX = p.nextTurnX - p.camX
     let toNextZ = p.nextTurnZ - p.camZ
@@ -1002,7 +1022,7 @@ export class ArVisualsController {
     const rawH = rt?.height ?? renderer.domElement?.height ?? window.innerHeight
     const fullW = Math.max(0, Math.floor(rawW / pr))
     const fullH = Math.max(0, Math.floor(rawH / pr))
-    const miniH = Math.max(0, Math.floor(fullH * MINIMAP_HEIGHT_RATIO))
+    const miniH = Math.max(0, Math.floor(fullH * this.minimapHeightRatio))
     if (fullW === 0 || miniH === 0) return
 
     try {
@@ -1036,9 +1056,12 @@ export class ArVisualsController {
       const grid = params.getNavGrid()
       const mapFloorY = grid ? grid.floorY : params.getFloorY()
       const alt = Math.max(2, this.minimapHeight)
-      const camHeight = clamp(alt * 0.85, 5.5, 16.0)
+      const baseCamHeight = clamp(alt * 0.85, 5.5, 16.0)
+      const isExpanded = this.minimapHeightRatio > MINIMAP_HEIGHT_RATIO + 0.05
+      const zoom = isExpanded ? this.minimapZoomScale : 1
+      const camHeight = clamp(baseCamHeight * zoom, 4.2, 28.0)
       const backDist = camHeight * 0.72
-      const lookAhead = camHeight * 0.35
+      const lookAhead = camHeight * (zoom > 1.25 ? 0.2 : 0.35)
 
       if ('fov' in this.miniCamera) this.miniCamera.fov = 52
       if ('aspect' in this.miniCamera) this.miniCamera.aspect = fullW / miniH

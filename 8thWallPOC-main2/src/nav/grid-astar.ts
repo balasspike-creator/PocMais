@@ -1109,7 +1109,12 @@ export class CorridorRouteTracker {
     targetPos: WorldPoint,
     stopKey: string,
     now: number
-  ): {remainingPath: WorldPoint[]; distance: number; recalculated: boolean} {
+  ): {
+    remainingPath: WorldPoint[]
+    distance: number
+    recalculated: boolean
+    offRouteRecalculated: boolean
+  } {
     const camWalkable = isPositionWalkableInGrid(grid, camPos.x, camPos.z)
     if (camWalkable) {
       this.lastWalkablePos = {x: camPos.x, z: camPos.z}
@@ -1137,6 +1142,7 @@ export class CorridorRouteTracker {
     }
 
     let recalculated = false
+    let offRouteRecalculated = false
     const mustCompute = stopChanged || gridChanged || needInitial
     const offRouteTrigger =
       camWalkable &&
@@ -1159,6 +1165,7 @@ export class CorridorRouteTracker {
       this.waypoints = computePathAStar(grid, camPos, targetPos).points
       this.visualDirty = true
       recalculated = true
+      offRouteRecalculated = true
     } else if (periodicWalkTrigger) {
       this.lastCalcAt = now
       this.lastFrom = {x: camPos.x, z: camPos.z}
@@ -1198,6 +1205,7 @@ export class CorridorRouteTracker {
       remainingPath,
       distance: pathLength(remainingPath),
       recalculated,
+      offRouteRecalculated,
     }
   }
 }

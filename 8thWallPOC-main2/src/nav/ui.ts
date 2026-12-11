@@ -1,18 +1,12 @@
 import {MINIMAP_EXPANDED_RATIO, MINIMAP_HEIGHT_RATIO} from './ar-visuals'
+import {STRINGS, formatMeters, getStopBrandLabel, getStopProductLabel} from './i18n'
 import {normalizeKey} from './math'
-import type {ActiveStop, DirectionMode, QrStation} from './types'
+import type {ActiveStop, DirectionMode, Language, QrStation} from './types'
 
 const UI_ID = 'ar-nav-layout'
 const UI_STYLE_ID = 'ar-nav-styles'
 export const CHECKIN_AUTO_DISMISS_MS = 10000
 export const CHECKIN_DISMISS_DISTANCE_M = 5
-
-const TRACKING_HINTS: Record<string, string> = {
-  INITIALIZING: 'A iniciar… mova o telemóvel lentamente',
-  RELOCALIZING: 'A recuperar a posição… aponte para uma zona já vista',
-  TOO_MUCH_MOTION: 'Mova o telemóvel mais devagar',
-  NOT_ENOUGH_TEXTURE: 'Aponte a câmara para zonas com mais detalhe',
-}
 
 const isDebugMode = (): boolean => {
   try {
@@ -25,7 +19,7 @@ const isDebugMode = (): boolean => {
 const getArrowSvg = (rotationDeg: number, arrived: boolean) => {
   if (arrived) {
     return `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
         <circle cx="12" cy="12" r="10" fill="#22c55e"/>
         <path d="M7.5 12.5L10.5 15.5L16.5 9" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
@@ -33,7 +27,7 @@ const getArrowSvg = (rotationDeg: number, arrived: boolean) => {
   }
 
   return `
-    <svg width="22" height="22" viewBox="0 0 24 24" style="transform: rotate(${rotationDeg}deg); transition: transform 0.22s cubic-bezier(0.22,1,0.36,1);">
+    <svg width="19" height="19" viewBox="0 0 24 24" style="transform: rotate(${rotationDeg}deg); transition: transform 0.22s cubic-bezier(0.22,1,0.36,1);">
       <path d="M12 3L4.5 11.5H9.5V21H14.5V11.5H19.5L12 3Z" fill="#f5c518"/>
     </svg>
   `
@@ -160,6 +154,7 @@ export class NavigationUI {
   stopsDrawerEl: HTMLDivElement | null = null
   stopsDrawerListEl: HTMLDivElement | null = null
   stopsDrawerCountEl: HTMLSpanElement | null = null
+  drawerReoptimizeBtnEl: HTMLButtonElement | null = null
   routeDrawerOpen = false
 
   minimapFrameEl: HTMLDivElement | null = null
@@ -172,6 +167,15 @@ export class NavigationUI {
   stepInfoEl: HTMLDivElement | null = null
   stepPermBtnEl: HTMLButtonElement | null = null
   qrBtnEl: HTMLButtonElement | null = null
+  voiceBtnEl: HTMLButtonElement | null = null
+  voiceEnabled = false
+  langBtnEl: HTMLButtonElement | null = null
+  lang: Language = 'pt'
+  private langPtSpan: HTMLSpanElement | null = null
+  private langEnSpan: HTMLSpanElement | null = null
+  onboardingTipEl: HTMLDivElement | null = null
+  private onboardingTipTextEl: HTMLSpanElement | null = null
+  onboardingTimer: any = 0
   toastEl: HTMLDivElement | null = null
   toastTimer: any = 0
 
@@ -180,6 +184,10 @@ export class NavigationUI {
   scannerStep2El: HTMLDivElement | null = null
   scannerQuickBtnsEl: HTMLDivElement | null = null
   scannerCloseBtnEl: HTMLButtonElement | null = null
+  private scannerStep1TitleEl: HTMLDivElement | null = null
+  private scannerStep1DescEl: HTMLDivElement | null = null
+  private scannerStartBtnEl: HTMLButtonElement | null = null
+  private scannerStatusEl: HTMLDivElement | null = null
 
   checkinOverlayEl: HTMLDivElement | null = null
   checkinImgEl: HTMLImageElement | null = null
@@ -187,11 +195,41 @@ export class NavigationUI {
   checkinProductEl: HTMLDivElement | null = null
   checkinNextDistEl: HTMLDivElement | null = null
   checkinNextBtnEl: HTMLButtonElement | null = null
+  checkinPauseBtnEl: HTMLButtonElement | null = null
   checkinTimerBarEl: HTMLDivElement | null = null
+  private checkinTagEl: HTMLDivElement | null = null
+  private checkinTitleEl: HTMLDivElement | null = null
+  private lastCheckinArgs: {
+    stop: ActiveStop
+    nextStop: ActiveStop | null
+    sameIdx: boolean
+    nextDist?: number | null
+  } | null = null
   checkinShownAt = 0
   checkinStopEid: any = 0
+  checkinTimerPaused = false
+  private checkinElapsedBeforePauseMs = 0
 
   exitOverlayEl: HTMLDivElement | null = null
+  private exitBadgeEl: HTMLDivElement | null = null
+  private exitTitleEl: HTMLDivElement | null = null
+  private exitSubtitleEl: HTMLDivElement | null = null
+  private exitRestartBtnEl: HTMLButtonElement | null = null
+  private drawerTitleEl: HTMLDivElement | null = null
+  private miniTagEl: HTMLDivElement | null = null
+  private zoomInBtnEl: HTMLButtonElement | null = null
+  private zoomOutBtnEl: HTMLButtonElement | null = null
+  private lastDirectionSnapshot: {
+    dist: number
+    arrivedNow: boolean
+    activeStop: ActiveStop
+    camX: number
+    camZ: number
+    steerX: number
+    steerZ: number
+    fx: number
+    fz: number
+  } | null = null
 
   private lastQrButtonsSig = ''
   private lastStopsSignature = ''
@@ -214,7 +252,13 @@ export class NavigationUI {
     onToggleMinimapExpand: (expanded: boolean) => void
     onZoomMinimap: (factor: number) => void
     onOpenRouteList: () => void
+    onReoptimizeRemaining: () => void
+    onToggleVoice: (enabled: boolean) => void
+    onToggleLanguage: (lang: Language) => void
+    onCheckinPauseToggle?: (paused: boolean) => void
+    initialLang?: Language
   }) {
+    this.lang = callbacks.initialLang || 'pt'
     document.getElementById(UI_ID)?.remove()
     document.getElementById(UI_STYLE_ID)?.remove()
 
@@ -260,31 +304,67 @@ export class NavigationUI {
       gap: 8px;
     `
 
+    const topRow = document.createElement('div')
+    topRow.style.cssText = `
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+    `
+
+    this.voiceBtnEl = document.createElement('button')
+    this.voiceBtnEl.type = 'button'
+    this.voiceBtnEl.className = 'ar-nav-pressable'
+    this.voiceBtnEl.style.cssText = `
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 999px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.syncVoiceButtonVisual(false)
+    this.voiceBtnEl.addEventListener('click', () => {
+      this.voiceEnabled = !this.voiceEnabled
+      this.syncVoiceButtonVisual(this.voiceEnabled)
+      callbacks.onToggleVoice(this.voiceEnabled)
+    })
+
     const topBar = document.createElement('div')
     topBar.style.cssText = `
-      width: 100%;
+      flex: 1;
+      min-width: 0;
+      height: 36px;
       box-sizing: border-box;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 8px 10px 8px 12px;
+      gap: 6px;
+      padding: 4px 6px 4px 7px;
       border-radius: 999px;
       background: rgba(12, 15, 22, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #ffffff;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
     `
 
     const leftGroup = document.createElement('div')
-    leftGroup.style.cssText = 'display:flex; align-items:center; gap:10px; min-width:0; flex:1;'
+    leftGroup.style.cssText = 'display:flex; align-items:center; gap:7px; min-width:0; flex:1;'
 
     this.dirIconEl = document.createElement('div')
     this.dirIconEl.style.cssText = `
-      width: 32px;
-      height: 32px;
+      width: 26px;
+      height: 26px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.1);
       display: flex;
@@ -295,9 +375,9 @@ export class NavigationUI {
     this.dirIconEl.innerHTML = getArrowSvg(0, false)
 
     this.dirTextEl = document.createElement('div')
-    this.dirTextEl.textContent = 'Siga em Frente'
+    this.dirTextEl.textContent = STRINGS[this.lang].dirFront
     this.dirTextEl.style.cssText = `
-      font-size: 15px;
+      font-size: 13px;
       font-weight: 700;
       letter-spacing: -0.01em;
       color: #ffffff;
@@ -312,17 +392,17 @@ export class NavigationUI {
       flex-shrink: 0;
       display: flex;
       align-items: center;
-      gap: 5px;
-      padding: 6px 12px;
+      gap: 4px;
+      padding: 4px 8px;
       border-radius: 999px;
       background: #f5c518;
       color: #111111;
-      font-size: 14px;
+      font-size: 12px;
       font-weight: 800;
       transition: background 0.25s ease, color 0.25s ease;
     `
     this.distPillEl.innerHTML = `
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none">
         <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 110-5 2.5 2.5 0 010 5z" fill="currentColor"/>
       </svg>
     `
@@ -330,6 +410,46 @@ export class NavigationUI {
     this.distTextEl.textContent = '-- m'
     this.distPillEl.appendChild(this.distTextEl)
     topBar.append(leftGroup, this.distPillEl)
+
+    this.langBtnEl = document.createElement('button')
+    this.langBtnEl.type = 'button'
+    this.langBtnEl.className = 'ar-nav-pressable'
+    this.langBtnEl.title = STRINGS[this.lang].langToggleTitle
+    this.langBtnEl.style.cssText = `
+      flex-shrink: 0;
+      height: 36px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: rgba(12, 15, 22, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #94a3b8;
+      font-size: 10px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.langPtSpan = document.createElement('span')
+    this.langPtSpan.textContent = 'PT'
+    const langSep = document.createElement('span')
+    langSep.textContent = '|'
+    langSep.style.cssText = 'color: rgba(255,255,255,0.24); font-weight: 600;'
+    this.langEnSpan = document.createElement('span')
+    this.langEnSpan.textContent = 'EN'
+    this.langBtnEl.append(this.langPtSpan, langSep, this.langEnSpan)
+    this.syncLangButtonVisual(this.lang)
+    this.langBtnEl.addEventListener('click', () => {
+      const next: Language = this.lang === 'pt' ? 'en' : 'pt'
+      this.setLanguage(next)
+      callbacks.onToggleLanguage(next)
+    })
+
+    topRow.append(this.voiceBtnEl, topBar, this.langBtnEl)
 
     // Modern scrollable stop chip carousel + accessible hidden select + QR action button
     const subRow = document.createElement('div')
@@ -405,6 +525,36 @@ export class NavigationUI {
 
     subRow.append(this.chipTrackEl, this.selectEl, this.qrBtnEl)
 
+    this.onboardingTipEl = document.createElement('div')
+    this.onboardingTipEl.style.cssText = `
+      display: none;
+      align-items: center;
+      gap: 8px;
+      max-width: 94%;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(245, 197, 24, 0.48);
+      color: #f8fafc;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      pointer-events: auto;
+      cursor: pointer;
+    `
+    const tipDot = document.createElement('span')
+    tipDot.style.cssText =
+      'width: 7px; height: 7px; border-radius: 999px; background: #f5c518; flex-shrink: 0;'
+    this.onboardingTipTextEl = document.createElement('span')
+    this.onboardingTipTextEl.textContent = STRINGS[this.lang].onboardingTip
+    const tipClose = document.createElement('span')
+    tipClose.textContent = '✕'
+    tipClose.style.cssText = 'font-size: 10px; color: #94a3b8; font-weight: 800; padding-left: 2px;'
+    this.onboardingTipEl.append(tipDot, this.onboardingTipTextEl, tipClose)
+    this.onboardingTipEl.addEventListener('click', () => this.hideOnboardingTip())
+
     this.trackingBannerEl = document.createElement('div')
     this.trackingBannerEl.style.cssText = `
       display: none;
@@ -464,8 +614,9 @@ export class NavigationUI {
     `
 
     topStack.append(
-      topBar,
+      topRow,
       subRow,
+      this.onboardingTipEl,
       this.toastEl,
       this.trackingBannerEl,
       this.stepInfoEl,
@@ -531,18 +682,17 @@ export class NavigationUI {
         <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" fill="#f5c518"/>
       </svg>
     `
-    const step1Title = document.createElement('div')
-    step1Title.textContent = 'Localizar na Loja'
-    step1Title.style.cssText = 'font-size: 21px; font-weight: 800; letter-spacing: -0.01em;'
-    const step1Desc = document.createElement('div')
-    step1Desc.textContent =
-      'Aponte para o QR Code mais próximo uma única vez para iniciar o percurso em Realidade Aumentada.'
-    step1Desc.style.cssText = 'font-size: 14px; color: #cbd5e1; line-height: 1.45;'
-    const startBtn = document.createElement('button')
-    startBtn.type = 'button'
-    startBtn.className = 'ar-nav-pressable'
-    startBtn.textContent = 'Ler QR Code e Iniciar'
-    startBtn.style.cssText = `
+    this.scannerStep1TitleEl = document.createElement('div')
+    this.scannerStep1TitleEl.textContent = STRINGS[this.lang].scannerStep1Title
+    this.scannerStep1TitleEl.style.cssText = 'font-size: 21px; font-weight: 800; letter-spacing: -0.01em;'
+    this.scannerStep1DescEl = document.createElement('div')
+    this.scannerStep1DescEl.textContent = STRINGS[this.lang].scannerStep1Desc
+    this.scannerStep1DescEl.style.cssText = 'font-size: 14px; color: #cbd5e1; line-height: 1.45;'
+    this.scannerStartBtnEl = document.createElement('button')
+    this.scannerStartBtnEl.type = 'button'
+    this.scannerStartBtnEl.className = 'ar-nav-pressable'
+    this.scannerStartBtnEl.textContent = STRINGS[this.lang].scannerStartBtn
+    this.scannerStartBtnEl.style.cssText = `
       width: 100%;
       margin-top: 4px;
       padding: 14px 18px;
@@ -556,11 +706,16 @@ export class NavigationUI {
       touch-action: manipulation;
       box-shadow: 0 8px 20px rgba(245, 197, 24, 0.3);
     `
-    startBtn.addEventListener('click', () => {
+    this.scannerStartBtnEl.addEventListener('click', () => {
       if (callbacks.shouldRequestStepPermission()) callbacks.onRequestStepPermission()
       callbacks.onStartScannerViewfinder()
     })
-    this.scannerStep1El.append(step1Icon, step1Title, step1Desc, startBtn)
+    this.scannerStep1El.append(
+      step1Icon,
+      this.scannerStep1TitleEl,
+      this.scannerStep1DescEl,
+      this.scannerStartBtnEl
+    )
 
     this.scannerStep2El = document.createElement('div')
     this.scannerStep2El.style.cssText = `
@@ -572,9 +727,9 @@ export class NavigationUI {
       text-align: center;
       gap: 16px;
     `
-    const scannerStatus = document.createElement('div')
-    scannerStatus.textContent = 'Aponte a câmara para o QR Code mais próximo'
-    scannerStatus.style.cssText = `
+    this.scannerStatusEl = document.createElement('div')
+    this.scannerStatusEl.textContent = STRINGS[this.lang].scannerStatus
+    this.scannerStatusEl.style.cssText = `
       padding: 9px 16px;
       border-radius: 999px;
       background: rgba(12, 15, 22, 0.9);
@@ -619,7 +774,7 @@ export class NavigationUI {
     this.scannerCloseBtnEl = document.createElement('button')
     this.scannerCloseBtnEl.type = 'button'
     this.scannerCloseBtnEl.className = 'ar-nav-pressable'
-    this.scannerCloseBtnEl.textContent = 'Cancelar'
+    this.scannerCloseBtnEl.textContent = STRINGS[this.lang].scannerCancel
     this.scannerCloseBtnEl.style.cssText = `
       display: none;
       margin-top: 4px;
@@ -638,7 +793,7 @@ export class NavigationUI {
 
     this.lastQrButtonsSig = '-'
     this.scannerStep2El.append(
-      scannerStatus,
+      this.scannerStatusEl,
       viewfinder,
       this.scannerQuickBtnsEl,
       this.scannerCloseBtnEl
@@ -719,9 +874,9 @@ export class NavigationUI {
     `
     checkinThumbWrap.append(checkinThumbBox, checkinCheckCorner)
 
-    const checkinTag = document.createElement('div')
-    checkinTag.textContent = 'CHEGOU AO DESTINO'
-    checkinTag.style.cssText = `
+    this.checkinTagEl = document.createElement('div')
+    this.checkinTagEl.textContent = STRINGS[this.lang].checkinTag
+    this.checkinTagEl.style.cssText = `
       font-size: 11px;
       font-weight: 800;
       letter-spacing: 0.12em;
@@ -729,9 +884,9 @@ export class NavigationUI {
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.22);
     `
-    const checkinTitle = document.createElement('div')
-    checkinTitle.textContent = 'Produto localizado!'
-    checkinTitle.style.cssText = 'font-size: 20px; font-weight: 800; line-height: 1.2;'
+    this.checkinTitleEl = document.createElement('div')
+    this.checkinTitleEl.textContent = STRINGS[this.lang].checkinTitle
+    this.checkinTitleEl.style.cssText = 'font-size: 20px; font-weight: 800; line-height: 1.2;'
     this.checkinProductEl = document.createElement('div')
     this.checkinProductEl.style.cssText =
       'font-size: 13px; font-weight: 600; color: #dcfce7;'
@@ -766,6 +921,27 @@ export class NavigationUI {
     `
     this.checkinNextBtnEl.addEventListener('click', callbacks.onNextRecommended)
 
+    this.checkinPauseBtnEl = document.createElement('button')
+    this.checkinPauseBtnEl.type = 'button'
+    this.checkinPauseBtnEl.className = 'ar-nav-pressable'
+    this.checkinPauseBtnEl.textContent = 'Pausar temporizador'
+    this.checkinPauseBtnEl.style.cssText = `
+      padding: 6px 12px;
+      border: 1px solid rgba(255, 255, 255, 0.42);
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.16);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.checkinPauseBtnEl.addEventListener('click', () => {
+      const nextPaused = !this.checkinTimerPaused
+      this.setCheckinTimerPaused(nextPaused)
+      callbacks.onCheckinPauseToggle?.(nextPaused)
+    })
+
     const timerTrack = document.createElement('div')
     timerTrack.style.cssText = `
       width: 100%;
@@ -785,11 +961,12 @@ export class NavigationUI {
     timerTrack.appendChild(this.checkinTimerBarEl)
     this.checkinOverlayEl.append(
       checkinThumbWrap,
-      checkinTag,
-      checkinTitle,
+      this.checkinTagEl,
+      this.checkinTitleEl,
       this.checkinProductEl,
       this.checkinNextDistEl,
       this.checkinNextBtnEl,
+      this.checkinPauseBtnEl,
       timerTrack
     )
     root.appendChild(this.checkinOverlayEl)
@@ -826,9 +1003,9 @@ export class NavigationUI {
         <path d="M17 29.5L24.5 37L39.5 20.5" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
     `
-    const exitBadge = document.createElement('div')
-    exitBadge.textContent = 'SAÍDA'
-    exitBadge.style.cssText = `
+    this.exitBadgeEl = document.createElement('div')
+    this.exitBadgeEl.textContent = STRINGS[this.lang].exitBadge
+    this.exitBadgeEl.style.cssText = `
       font-size: 12px;
       font-weight: 800;
       letter-spacing: 0.14em;
@@ -837,17 +1014,17 @@ export class NavigationUI {
       padding: 4px 12px;
       border-radius: 999px;
     `
-    const exitTitle = document.createElement('div')
-    exitTitle.textContent = 'Chegou ao fim da sua experiência!'
-    exitTitle.style.cssText = 'font-size: 20px; font-weight: 800; line-height: 1.25;'
-    const exitSubtitle = document.createElement('div')
-    exitSubtitle.textContent = 'Obrigado pela sua visita. Volte sempre!'
-    exitSubtitle.style.cssText = 'font-size: 14px; color: #cbd5e1; margin-bottom: 4px;'
-    const exitRestartBtn = document.createElement('button')
-    exitRestartBtn.type = 'button'
-    exitRestartBtn.className = 'ar-nav-pressable'
-    exitRestartBtn.textContent = 'Recomeçar Experiência'
-    exitRestartBtn.style.cssText = `
+    this.exitTitleEl = document.createElement('div')
+    this.exitTitleEl.textContent = STRINGS[this.lang].exitTitle
+    this.exitTitleEl.style.cssText = 'font-size: 20px; font-weight: 800; line-height: 1.25;'
+    this.exitSubtitleEl = document.createElement('div')
+    this.exitSubtitleEl.textContent = STRINGS[this.lang].exitSubtitle
+    this.exitSubtitleEl.style.cssText = 'font-size: 14px; color: #cbd5e1; margin-bottom: 4px;'
+    this.exitRestartBtnEl = document.createElement('button')
+    this.exitRestartBtnEl.type = 'button'
+    this.exitRestartBtnEl.className = 'ar-nav-pressable'
+    this.exitRestartBtnEl.textContent = STRINGS[this.lang].exitRestartBtn
+    this.exitRestartBtnEl.style.cssText = `
       width: 100%;
       padding: 12px 16px;
       border: 0;
@@ -859,8 +1036,14 @@ export class NavigationUI {
       cursor: pointer;
       touch-action: manipulation;
     `
-    exitRestartBtn.addEventListener('click', callbacks.onRestart)
-    this.exitOverlayEl.append(exitIcon, exitBadge, exitTitle, exitSubtitle, exitRestartBtn)
+    this.exitRestartBtnEl.addEventListener('click', callbacks.onRestart)
+    this.exitOverlayEl.append(
+      exitIcon,
+      this.exitBadgeEl,
+      this.exitTitleEl,
+      this.exitSubtitleEl,
+      this.exitRestartBtnEl
+    )
     root.appendChild(this.exitOverlayEl)
 
     // Bottom frosted product card above minimap
@@ -1038,13 +1221,13 @@ export class NavigationUI {
       'display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px;'
     const drawerTitleWrap = document.createElement('div')
     drawerTitleWrap.style.cssText = 'display: flex; align-items: center; gap: 8px;'
-    const drawerTitle = document.createElement('div')
-    drawerTitle.textContent = 'Percurso na Loja'
-    drawerTitle.style.cssText = 'font-size: 13px; font-weight: 800; color: #ffffff;'
+    this.drawerTitleEl = document.createElement('div')
+    this.drawerTitleEl.textContent = STRINGS[this.lang].drawerTitle
+    this.drawerTitleEl.style.cssText = 'font-size: 13px; font-weight: 800; color: #ffffff;'
     this.stopsDrawerCountEl = document.createElement('span')
     this.stopsDrawerCountEl.style.cssText =
       'font-size: 11px; font-weight: 700; color: #f5c518; background: rgba(245,197,24,0.14); padding: 2px 8px; border-radius: 999px;'
-    drawerTitleWrap.append(drawerTitle, this.stopsDrawerCountEl)
+    drawerTitleWrap.append(this.drawerTitleEl, this.stopsDrawerCountEl)
 
     const drawerCloseBtn = document.createElement('button')
     drawerCloseBtn.type = 'button'
@@ -1064,11 +1247,32 @@ export class NavigationUI {
     drawerCloseBtn.addEventListener('click', () => this.closeRouteDrawer())
     drawerHead.append(drawerTitleWrap, drawerCloseBtn)
 
+    this.drawerReoptimizeBtnEl = document.createElement('button')
+    this.drawerReoptimizeBtnEl.type = 'button'
+    this.drawerReoptimizeBtnEl.className = 'ar-nav-pressable'
+    this.drawerReoptimizeBtnEl.textContent = '↻ Reordenar restantes a partir daqui'
+    this.drawerReoptimizeBtnEl.style.cssText = `
+      display: none;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(245, 197, 24, 0.42);
+      background: rgba(245, 197, 24, 0.14);
+      color: #f5c518;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.drawerReoptimizeBtnEl.addEventListener('click', () => {
+      callbacks.onReoptimizeRemaining()
+    })
+
     this.stopsDrawerListEl = document.createElement('div')
     this.stopsDrawerListEl.className = 'ar-nav-chips'
     this.stopsDrawerListEl.style.cssText =
-      'display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: calc(38vh - 54px);'
-    this.stopsDrawerEl.append(drawerHead, this.stopsDrawerListEl)
+      'display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: calc(38vh - 82px);'
+    this.stopsDrawerEl.append(drawerHead, this.drawerReoptimizeBtnEl, this.stopsDrawerListEl)
     root.appendChild(this.stopsDrawerEl)
 
     // Minimap bottom frame + header badge + expand button + user/dest pins
@@ -1087,9 +1291,9 @@ export class NavigationUI {
       overflow: hidden;
     `
 
-    const miniTag = document.createElement('div')
-    miniTag.textContent = 'MAPA DA LOJA'
-    miniTag.style.cssText = `
+    this.miniTagEl = document.createElement('div')
+    this.miniTagEl.textContent = STRINGS[this.lang].minimapTag
+    this.miniTagEl.style.cssText = `
       position: absolute;
       top: 8px;
       left: 10px;
@@ -1108,7 +1312,7 @@ export class NavigationUI {
     this.minimapToggleBtnEl = document.createElement('button')
     this.minimapToggleBtnEl.type = 'button'
     this.minimapToggleBtnEl.className = 'ar-nav-pressable'
-    this.minimapToggleBtnEl.textContent = 'Expandir'
+    this.minimapToggleBtnEl.textContent = STRINGS[this.lang].minimapExpand
     this.minimapToggleBtnEl.style.cssText = `
       position: absolute;
       top: 6px;
@@ -1132,7 +1336,9 @@ export class NavigationUI {
       if (this.productCardEl) this.productCardEl.style.bottom = `calc(${ratioPct}% + 10px)`
       if (this.stopsDrawerEl) this.stopsDrawerEl.style.bottom = `calc(${ratioPct}% + 86px)`
       if (this.minimapToggleBtnEl) {
-        this.minimapToggleBtnEl.textContent = this.minimapExpanded ? 'Compactar' : 'Expandir'
+        this.minimapToggleBtnEl.textContent = this.minimapExpanded
+          ? STRINGS[this.lang].minimapCollapse
+          : STRINGS[this.lang].minimapExpand
       }
       if (this.minimapZoomBarEl) {
         this.minimapZoomBarEl.style.display = this.minimapExpanded ? 'flex' : 'none'
@@ -1176,10 +1382,9 @@ export class NavigationUI {
       b.addEventListener('click', () => callbacks.onZoomMinimap(factor))
       return b
     }
-    this.minimapZoomBarEl.append(
-      makeZoomBtn('+', 'Aproximar mapa', 0.75),
-      makeZoomBtn('−', 'Ver loja inteira', 1.35)
-    )
+    this.zoomInBtnEl = makeZoomBtn('+', STRINGS[this.lang].minimapZoomInTitle, 0.75)
+    this.zoomOutBtnEl = makeZoomBtn('−', STRINGS[this.lang].minimapZoomOutTitle, 1.35)
+    this.minimapZoomBarEl.append(this.zoomInBtnEl, this.zoomOutBtnEl)
 
     const userPin = document.createElement('div')
     userPin.setAttribute('aria-hidden', 'true')
@@ -1200,8 +1405,9 @@ export class NavigationUI {
       </svg>
     `
 
-    this.minimapFrameEl.append(miniTag, this.minimapToggleBtnEl, this.minimapZoomBarEl, userPin)
+    this.minimapFrameEl.append(this.miniTagEl, this.minimapToggleBtnEl, this.minimapZoomBarEl, userPin)
     root.appendChild(this.minimapFrameEl)
+    this.applyStaticLanguage()
 
     document.body.appendChild(root)
   }
@@ -1211,7 +1417,9 @@ export class NavigationUI {
 
   remove() {
     if (this.toastTimer) clearTimeout(this.toastTimer)
+    if (this.onboardingTimer) clearTimeout(this.onboardingTimer)
     this.toastTimer = 0
+    this.onboardingTimer = 0
     document.getElementById(UI_ID)?.remove()
     document.getElementById(UI_STYLE_ID)?.remove()
     this.dirIconEl = null
@@ -1232,6 +1440,7 @@ export class NavigationUI {
     this.stopsDrawerEl = null
     this.stopsDrawerListEl = null
     this.stopsDrawerCountEl = null
+    this.drawerReoptimizeBtnEl = null
     this.routeDrawerOpen = false
     this.minimapFrameEl = null
     this.minimapToggleBtnEl = null
@@ -1241,22 +1450,48 @@ export class NavigationUI {
     this.stepInfoEl = null
     this.stepPermBtnEl = null
     this.qrBtnEl = null
+    this.voiceBtnEl = null
+    this.voiceEnabled = false
+    this.langBtnEl = null
+    this.langPtSpan = null
+    this.langEnSpan = null
+    this.onboardingTipEl = null
+    this.onboardingTipTextEl = null
     this.toastEl = null
     this.scannerOverlayEl = null
     this.scannerStep1El = null
     this.scannerStep2El = null
     this.scannerQuickBtnsEl = null
     this.scannerCloseBtnEl = null
+    this.scannerStep1TitleEl = null
+    this.scannerStep1DescEl = null
+    this.scannerStartBtnEl = null
+    this.scannerStatusEl = null
     this.checkinOverlayEl = null
     this.checkinImgEl = null
     this.checkinFallbackEl = null
     this.checkinProductEl = null
     this.checkinNextDistEl = null
     this.checkinNextBtnEl = null
+    this.checkinPauseBtnEl = null
     this.checkinTimerBarEl = null
+    this.checkinTagEl = null
+    this.checkinTitleEl = null
+    this.lastCheckinArgs = null
     this.checkinShownAt = 0
     this.checkinStopEid = 0
+    this.checkinTimerPaused = false
+    this.checkinElapsedBeforePauseMs = 0
     this.exitOverlayEl = null
+    this.exitBadgeEl = null
+    this.exitTitleEl = null
+    this.exitSubtitleEl = null
+    this.exitRestartBtnEl = null
+    this.drawerTitleEl = null
+    this.miniTagEl = null
+    this.zoomInBtnEl = null
+    this.zoomOutBtnEl = null
+    this.lastDirectionSnapshot = null
     this.onChipSelect = null
     this.onOpenRouteListCb = null
     this.lastQrButtonsSig = ''
@@ -1279,6 +1514,155 @@ export class NavigationUI {
     this.lastArrivedPillState = false
   }
 
+  private syncVoiceButtonVisual(enabled: boolean) {
+    if (!this.voiceBtnEl) return
+    const t = STRINGS[this.lang]
+    this.voiceBtnEl.setAttribute('aria-pressed', enabled ? 'true' : 'false')
+    this.voiceBtnEl.title = enabled ? t.voiceDisableTitle : t.voiceEnableTitle
+    this.voiceBtnEl.style.border = enabled
+      ? '1px solid rgba(245, 197, 24, 0.72)'
+      : '1px solid rgba(255, 255, 255, 0.16)'
+    this.voiceBtnEl.style.background = enabled
+      ? 'rgba(245, 197, 24, 0.18)'
+      : 'rgba(12, 15, 22, 0.88)'
+    this.voiceBtnEl.style.color = enabled ? '#f5c518' : '#94a3b8'
+    this.voiceBtnEl.innerHTML = enabled
+      ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+          <path d="M11 5L6 9H2v6h4l5 4V5z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M15.5 8.5a5 5 0 010 7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M18.5 6a8.5 8.5 0 010 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>`
+      : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+          <path d="M11 5L6 9H2v6h4l5 4V5z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M22 9l-6 6M16 9l6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>`
+  }
+
+  private syncLangButtonVisual(lang: Language) {
+    if (this.langBtnEl) {
+      this.langBtnEl.setAttribute('data-lang', lang)
+      this.langBtnEl.title = STRINGS[lang].langToggleTitle
+    }
+    if (this.langPtSpan) {
+      this.langPtSpan.style.color = lang === 'pt' ? '#f5c518' : '#64748b'
+    }
+    if (this.langEnSpan) {
+      this.langEnSpan.style.color = lang === 'en' ? '#f5c518' : '#64748b'
+    }
+  }
+
+  private applyStaticLanguage() {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.lang = this.lang === 'en' ? 'en-US' : 'pt-PT'
+    }
+    const t = STRINGS[this.lang]
+    if (this.selectEl) this.selectEl.setAttribute('aria-label', t.selectDestinationAria)
+    if (this.qrBtnEl) this.qrBtnEl.title = t.qrTitle
+    if (this.onboardingTipTextEl) this.onboardingTipTextEl.textContent = t.onboardingTip
+    if (this.stepPermBtnEl) this.stepPermBtnEl.textContent = t.stepPermissionBtn
+    if (this.scannerStep1TitleEl) this.scannerStep1TitleEl.textContent = t.scannerStep1Title
+    if (this.scannerStep1DescEl) this.scannerStep1DescEl.textContent = t.scannerStep1Desc
+    if (this.scannerStartBtnEl) this.scannerStartBtnEl.textContent = t.scannerStartBtn
+    if (this.scannerStatusEl) this.scannerStatusEl.textContent = t.scannerStatus
+    if (this.scannerCloseBtnEl) this.scannerCloseBtnEl.textContent = t.scannerCancel
+    if (this.checkinTagEl) this.checkinTagEl.textContent = t.checkinTag
+    if (this.checkinTitleEl) this.checkinTitleEl.textContent = t.checkinTitle
+    if (this.checkinPauseBtnEl) {
+      this.checkinPauseBtnEl.textContent = this.checkinTimerPaused ? t.checkinResume : t.checkinPause
+    }
+    if (this.exitBadgeEl) this.exitBadgeEl.textContent = t.exitBadge
+    if (this.exitTitleEl) this.exitTitleEl.textContent = t.exitTitle
+    if (this.exitSubtitleEl) this.exitSubtitleEl.textContent = t.exitSubtitle
+    if (this.exitRestartBtnEl) this.exitRestartBtnEl.textContent = t.exitRestartBtn
+    if (this.cardProgressEl) this.cardProgressEl.title = t.cardViewListTitle
+    if (this.cardProximityEl) this.cardProximityEl.textContent = t.cardProximity
+    if (this.drawerTitleEl) this.drawerTitleEl.textContent = t.drawerTitle
+    if (this.drawerReoptimizeBtnEl) this.drawerReoptimizeBtnEl.textContent = t.drawerReoptimizeBtn
+    if (this.miniTagEl) this.miniTagEl.textContent = t.minimapTag
+    if (this.minimapToggleBtnEl) {
+      this.minimapToggleBtnEl.textContent = this.minimapExpanded
+        ? t.minimapCollapse
+        : t.minimapExpand
+    }
+    if (this.zoomInBtnEl) this.zoomInBtnEl.title = t.minimapZoomInTitle
+    if (this.zoomOutBtnEl) this.zoomOutBtnEl.title = t.minimapZoomOutTitle
+    this.syncVoiceButtonVisual(this.voiceEnabled)
+    this.syncLangButtonVisual(this.lang)
+  }
+
+  setLanguage(lang: Language) {
+    this.lang = lang
+    this.applyStaticLanguage()
+    this.resetDirectionAndSignatures()
+    if (this.checkinShownAt > 0 && this.lastCheckinArgs) {
+      this.renderCheckinTexts(this.lastCheckinArgs)
+    }
+    if (this.lastDirectionSnapshot) {
+      const s = this.lastDirectionSnapshot
+      this.updateDirectionUI(
+        s.dist,
+        s.arrivedNow,
+        s.activeStop,
+        s.camX,
+        s.camZ,
+        s.steerX,
+        s.steerZ,
+        s.fx,
+        s.fz
+      )
+    }
+  }
+
+  showOnboardingTip() {
+    if (!this.onboardingTipEl) return
+    this.onboardingTipEl.style.display = 'inline-flex'
+    if (this.onboardingTimer) clearTimeout(this.onboardingTimer)
+    this.onboardingTimer = setTimeout(() => this.hideOnboardingTip(), 4500)
+  }
+
+  hideOnboardingTip() {
+    if (this.onboardingTimer) clearTimeout(this.onboardingTimer)
+    this.onboardingTimer = 0
+    if (this.onboardingTipEl) this.onboardingTipEl.style.display = 'none'
+  }
+
+  setCheckinTimerPaused(paused: boolean) {
+    if (!this.checkinOverlayEl || this.checkinShownAt <= 0 || paused === this.checkinTimerPaused) return
+    const bar = this.checkinTimerBarEl
+    this.checkinTimerPaused = paused
+    if (paused) {
+      this.checkinElapsedBeforePauseMs = Math.min(
+        CHECKIN_AUTO_DISMISS_MS,
+        Math.max(0, performance.now() - this.checkinShownAt)
+      )
+      const remPct = Math.max(0, 1 - this.checkinElapsedBeforePauseMs / CHECKIN_AUTO_DISMISS_MS) * 100
+      if (bar) {
+        bar.style.transition = 'none'
+        bar.style.width = `${remPct.toFixed(1)}%`
+      }
+      if (this.checkinPauseBtnEl) {
+        this.checkinPauseBtnEl.textContent = STRINGS[this.lang].checkinResume
+        this.checkinPauseBtnEl.style.background = 'rgba(255, 255, 255, 0.24)'
+      }
+    } else {
+      const remainingMs = Math.max(200, CHECKIN_AUTO_DISMISS_MS - this.checkinElapsedBeforePauseMs)
+      this.checkinShownAt = performance.now() - this.checkinElapsedBeforePauseMs
+      if (bar) {
+        void bar.offsetWidth
+        bar.style.transition = `width ${remainingMs}ms linear`
+        bar.style.width = '0%'
+      }
+      if (this.checkinPauseBtnEl) {
+        this.checkinPauseBtnEl.textContent = STRINGS[this.lang].checkinPause
+        this.checkinPauseBtnEl.style.background = 'rgba(0, 0, 0, 0.16)'
+      }
+    }
+  }
+
+  getCurrentDirectionMode(): DirectionMode | '' {
+    return this.currentDirMode
+  }
+
   showToast(msg: string) {
     if (!this.toastEl) return
     this.toastEl.textContent = msg
@@ -1292,8 +1676,8 @@ export class NavigationUI {
   updateTrackingBanner(trackingLimited: boolean, trackingReason: string, pdrAvailable: boolean) {
     if (!this.trackingBannerEl) return
     if (trackingLimited && !pdrAvailable) {
-      this.trackingBannerEl.textContent =
-        TRACKING_HINTS[trackingReason] || 'Sinal de posição fraco — mova o telemóvel devagar'
+      const t = STRINGS[this.lang]
+      this.trackingBannerEl.textContent = t.trackingHints[trackingReason] || t.trackingWeakFallback
       this.trackingBannerEl.style.display = 'block'
     } else {
       this.trackingBannerEl.style.display = 'none'
@@ -1309,7 +1693,10 @@ export class NavigationUI {
     if (this.stepInfoEl) {
       const show = isDebugMode() && stepModeActive && !stepPermissionDenied
       this.stepInfoEl.style.display = show ? 'block' : 'none'
-      if (show) this.stepInfoEl.textContent = `Modo híbrido · ${stepCount} passos`
+      if (show) {
+        const t = STRINGS[this.lang]
+        this.stepInfoEl.textContent = `${t.stepCountPrefix} ${stepCount} ${t.stepCountUnit}`
+      }
     }
     if (this.stepPermBtnEl) {
       this.stepPermBtnEl.style.display =
@@ -1382,6 +1769,13 @@ export class NavigationUI {
     if (this.checkinOverlayEl) this.checkinOverlayEl.style.display = 'none'
     this.checkinShownAt = 0
     this.checkinStopEid = 0
+    this.lastCheckinArgs = null
+    this.checkinTimerPaused = false
+    this.checkinElapsedBeforePauseMs = 0
+    if (this.checkinPauseBtnEl) {
+      this.checkinPauseBtnEl.textContent = STRINGS[this.lang].checkinPause
+      this.checkinPauseBtnEl.style.background = 'rgba(0, 0, 0, 0.16)'
+    }
   }
 
   hideOverlays() {
@@ -1395,6 +1789,59 @@ export class NavigationUI {
     if (this.exitOverlayEl) this.exitOverlayEl.style.display = 'flex'
   }
 
+  private renderCheckinTexts(args: {
+    stop: ActiveStop
+    nextStop: ActiveStop | null
+    sameIdx: boolean
+    nextDist?: number | null
+  }) {
+    if (!this.checkinProductEl || !this.checkinNextBtnEl) return
+    const t = STRINGS[this.lang]
+    const brandLabel = getStopBrandLabel(args.stop, this.lang)
+    const prodLabel = getStopProductLabel(args.stop, this.lang)
+    const desc = prodLabel && prodLabel !== brandLabel ? `${brandLabel} — ${prodLabel}` : brandLabel
+    this.checkinProductEl.textContent = desc
+
+    if (this.checkinImgEl && this.checkinFallbackEl) {
+      if (args.stop.image) {
+        this.checkinImgEl.style.display = 'block'
+        this.checkinFallbackEl.style.display = 'none'
+        this.checkinImgEl.src = args.stop.image
+        this.checkinImgEl.alt = prodLabel || brandLabel
+      } else {
+        this.checkinImgEl.style.display = 'none'
+        this.checkinFallbackEl.style.display = 'flex'
+        renderBrandFallbackVisual(this.checkinFallbackEl, args.stop, false)
+      }
+    }
+
+    if (this.checkinNextDistEl) {
+      if (
+        args.nextStop &&
+        !args.sameIdx &&
+        args.nextDist != null &&
+        Number.isFinite(args.nextDist) &&
+        args.nextDist > 0.2
+      ) {
+        const distLabel = formatMeters(args.nextDist, this.lang, true)
+        this.checkinNextDistEl.textContent = args.nextStop.isExit
+          ? `${t.checkinExitDistPrefix}${distLabel}`
+          : `${t.checkinNextDistPrefix}${distLabel}`
+        this.checkinNextDistEl.style.display = 'inline-block'
+      } else {
+        this.checkinNextDistEl.style.display = 'none'
+      }
+    }
+
+    if (args.nextStop && args.nextStop.isExit) {
+      this.checkinNextBtnEl.textContent = t.checkinExitCta
+    } else if (args.nextStop && !args.sameIdx) {
+      this.checkinNextBtnEl.textContent = `${t.checkinNextPrefix} ${getStopBrandLabel(args.nextStop, this.lang)}`
+    } else {
+      this.checkinNextBtnEl.textContent = t.checkinContinue
+    }
+  }
+
   showProductCheckinTicket(
     stop: ActiveStop,
     nextStop: ActiveStop | null,
@@ -1402,46 +1849,18 @@ export class NavigationUI {
     nextDist?: number | null
   ) {
     if (!this.checkinOverlayEl || !this.checkinProductEl || !this.checkinNextBtnEl) return
-    const desc =
-      stop.product && stop.product !== stop.brand ? `${stop.brand} — ${stop.product}` : stop.brand
-    this.checkinProductEl.textContent = desc
-
-    if (this.checkinImgEl && this.checkinFallbackEl) {
-      if (stop.image) {
-        this.checkinImgEl.style.display = 'block'
-        this.checkinFallbackEl.style.display = 'none'
-        this.checkinImgEl.src = stop.image
-        this.checkinImgEl.alt = stop.product || stop.brand
-      } else {
-        this.checkinImgEl.style.display = 'none'
-        this.checkinFallbackEl.style.display = 'flex'
-        renderBrandFallbackVisual(this.checkinFallbackEl, stop, false)
-      }
-    }
-
-    if (this.checkinNextDistEl) {
-      if (nextStop && !sameIdx && nextDist != null && Number.isFinite(nextDist) && nextDist > 0.2) {
-        const distLabel = nextDist < 10 ? `${nextDist.toFixed(1).replace('.', ',')} m` : `${Math.round(nextDist)} m`
-        this.checkinNextDistEl.textContent = nextStop.isExit
-          ? `Saída a ~${distLabel}`
-          : `Próximo a ~${distLabel}`
-        this.checkinNextDistEl.style.display = 'inline-block'
-      } else {
-        this.checkinNextDistEl.style.display = 'none'
-      }
-    }
-
-    if (nextStop && nextStop.isExit) {
-      this.checkinNextBtnEl.textContent = 'Seguir para a Saída'
-    } else if (nextStop && !sameIdx) {
-      this.checkinNextBtnEl.textContent = `Próximo: ${nextStop.brand}`
-    } else {
-      this.checkinNextBtnEl.textContent = 'Continuar'
-    }
+    this.lastCheckinArgs = {stop, nextStop, sameIdx, nextDist}
+    this.renderCheckinTexts(this.lastCheckinArgs)
 
     this.checkinOverlayEl.style.display = 'flex'
     this.checkinShownAt = performance.now()
     this.checkinStopEid = stop.eid
+    this.checkinTimerPaused = false
+    this.checkinElapsedBeforePauseMs = 0
+    if (this.checkinPauseBtnEl) {
+      this.checkinPauseBtnEl.textContent = STRINGS[this.lang].checkinPause
+      this.checkinPauseBtnEl.style.background = 'rgba(0, 0, 0, 0.16)'
+    }
 
     const bar = this.checkinTimerBarEl
     if (bar) {
@@ -1457,6 +1876,7 @@ export class NavigationUI {
     if (this.routeDrawerOpen) {
       this.closeRouteDrawer()
     } else {
+      this.hideOnboardingTip()
       this.routeDrawerOpen = true
       if (this.stopsDrawerEl) this.stopsDrawerEl.style.display = 'flex'
       this.onOpenRouteListCb?.()
@@ -1475,14 +1895,20 @@ export class NavigationUI {
     distByKey: Record<string, number>
   ) {
     if (!this.routeDrawerOpen || !this.stopsDrawerListEl || !this.stopsDrawerCountEl) return
+    const t = STRINGS[this.lang]
     const products = stops.filter((s) => !s.isExit)
     const doneCount = products.filter((s) => checkedKeys.has(s.key)).length
-    this.stopsDrawerCountEl.textContent = `${doneCount}/${products.length} recolhidos`
+    const remainingCount = products.length - doneCount
+    this.stopsDrawerCountEl.textContent = t.drawerCollected(doneCount, products.length)
+    if (this.drawerReoptimizeBtnEl) {
+      this.drawerReoptimizeBtnEl.style.display = remainingCount >= 2 ? 'block' : 'none'
+    }
 
     this.stopsDrawerListEl.innerHTML = ''
     stops.forEach((stop, idx) => {
       const isChecked = checkedKeys.has(stop.key)
       const isActive = idx === selectedIdx
+      const brandLabel = getStopBrandLabel(stop, this.lang)
       const row = document.createElement('button')
       row.type = 'button'
       row.className = 'ar-nav-pressable'
@@ -1508,11 +1934,13 @@ export class NavigationUI {
       const txtCol = document.createElement('div')
       txtCol.style.cssText = 'flex: 1; min-width: 0;'
       const bEl = document.createElement('div')
-      bEl.textContent = stop.isExit ? `→ ${stop.brand}` : `${idx + 1}. ${stop.brand}`
+      bEl.textContent = stop.isExit ? `→ ${brandLabel}` : `${idx + 1}. ${brandLabel}`
       bEl.style.cssText =
         'font-size: 12px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'
       const pEl = document.createElement('div')
-      pEl.textContent = stop.isExit ? 'Fim do percurso' : stop.product || stop.brand
+      pEl.textContent = stop.isExit
+        ? t.drawerEndOfRoute
+        : getStopProductLabel(stop, this.lang) || brandLabel
       pEl.style.cssText =
         'font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'
       txtCol.append(bEl, pEl)
@@ -1521,13 +1949,13 @@ export class NavigationUI {
       rightCol.style.cssText = 'flex-shrink: 0; font-size: 11px; font-weight: 800;'
       const d = distByKey[stop.key]
       if (isChecked) {
-        rightCol.textContent = '✓ Feito'
+        rightCol.textContent = t.drawerDone
         rightCol.style.color = '#4ade80'
       } else if (d != null && Number.isFinite(d)) {
-        rightCol.textContent = d < 10 ? `~${d.toFixed(1).replace('.', ',')}m` : `~${Math.round(d)}m`
+        rightCol.textContent = `~${formatMeters(d, this.lang)}`
         rightCol.style.color = isActive ? '#f5c518' : '#cbd5e1'
       } else {
-        rightCol.textContent = isActive ? 'Atual' : 'Ir'
+        rightCol.textContent = isActive ? t.drawerCurrent : t.drawerGo
         rightCol.style.color = isActive ? '#f5c518' : '#cbd5e1'
       }
 
@@ -1598,7 +2026,7 @@ export class NavigationUI {
 
     const nextIdx = selectedStopIndex >= stops.length ? 0 : selectedStopIndex
     const checkedSig = Array.from(checkedInKeys).sort().join(',')
-    const sig = `${stops.map((s) => `${s.key}:${s.brand}:${s.product}:${s.isExit}`).join('|')}#${checkedSig}`
+    const sig = `${this.lang}#${stops.map((s) => `${s.key}:${s.brand}:${s.product}:${s.isExit}`).join('|')}#${checkedSig}`
 
     if (sig !== this.lastStopsSignature) {
       this.lastStopsSignature = sig
@@ -1610,14 +2038,16 @@ export class NavigationUI {
         const opt = document.createElement('option')
         opt.value = String(idx)
         const isChecked = checkedInKeys.has(stop.key)
+        const brandLabel = getStopBrandLabel(stop, this.lang)
+        const prodLabel = getStopProductLabel(stop, this.lang)
         if (stop.isExit) {
-          opt.textContent = `→ ${stop.brand}`
+          opt.textContent = `→ ${brandLabel}`
         } else {
           const prefix = isChecked ? '✓ ' : `${idx + 1}. `
           opt.textContent =
-            stop.product && stop.product !== stop.brand
-              ? `${prefix}${stop.brand} — ${stop.product}`
-              : `${prefix}${stop.brand}`
+            prodLabel && prodLabel !== brandLabel
+              ? `${prefix}${brandLabel} — ${prodLabel}`
+              : `${prefix}${brandLabel}`
         }
         this.selectEl!.appendChild(opt)
 
@@ -1625,10 +2055,10 @@ export class NavigationUI {
         chip.type = 'button'
         chip.className = 'ar-nav-pressable'
         chip.textContent = stop.isExit
-          ? `→ ${stop.brand}`
+          ? `→ ${brandLabel}`
           : isChecked
-            ? `✓ ${stop.brand}`
-            : `${idx + 1}. ${stop.brand}`
+            ? `✓ ${brandLabel}`
+            : `${idx + 1}. ${brandLabel}`
         chip.style.cssText = `
           flex-shrink: 0;
           padding: 6px 11px;
@@ -1660,24 +2090,27 @@ export class NavigationUI {
     const stop = stops[selectedStopIndex]
     if (!stop) return
 
+    const t = STRINGS[this.lang]
+    const brandLabel = getStopBrandLabel(stop, this.lang)
+    const prodLabel = getStopProductLabel(stop, this.lang)
     const isChecked = checkedInKeys.has(stop.key)
-    const cardKey = `${selectedStopIndex}:${stop.brand}:${stop.product}:${stop.image}:${stop.isExit}:${isChecked}:${stops.length}:${Array.from(checkedInKeys).join(',')}`
+    const cardKey = `${this.lang}:${selectedStopIndex}:${stop.brand}:${stop.product}:${stop.image}:${stop.isExit}:${isChecked}:${stops.length}:${Array.from(checkedInKeys).join(',')}`
     if (cardKey === this.lastRenderedCardKey) return
     this.lastRenderedCardKey = cardKey
 
     if (this.cardBrandEl) {
       this.cardBrandEl.textContent = stop.isExit
-        ? stop.brand.toUpperCase()
+        ? brandLabel.toUpperCase()
         : isChecked
-          ? `${stop.brand.toUpperCase()} ✓`
-          : stop.brand.toUpperCase()
+          ? `${brandLabel.toUpperCase()} ✓`
+          : brandLabel.toUpperCase()
       this.cardBrandEl.style.color = stop.isExit || isChecked ? '#15803d' : '#111827'
     }
 
     if (this.cardProgressEl) {
       const productTotal = stops.filter((s) => !s.isExit).length
       if (stop.isExit) {
-        this.cardProgressEl.textContent = 'Final ▾'
+        this.cardProgressEl.textContent = t.cardFinishProgress
         this.cardProgressEl.style.background = '#dcfce7'
         this.cardProgressEl.style.color = '#15803d'
       } else {
@@ -1705,9 +2138,7 @@ export class NavigationUI {
     }
 
     if (this.cardProductEl) {
-      this.cardProductEl.textContent = stop.isExit
-        ? 'Dirija-se à saída da loja'
-        : stop.product || stop.brand
+      this.cardProductEl.textContent = prodLabel || brandLabel
     }
 
     if (this.cardImgEl && this.cardImgFallbackEl) {
@@ -1715,7 +2146,7 @@ export class NavigationUI {
         this.cardImgEl.style.display = 'block'
         this.cardImgFallbackEl.style.display = 'none'
         this.cardImgEl.src = stop.image
-        this.cardImgEl.alt = stop.product || stop.brand
+        this.cardImgEl.alt = prodLabel || brandLabel
       } else {
         this.cardImgEl.style.display = 'none'
         this.cardImgFallbackEl.style.display = 'flex'
@@ -1728,13 +2159,13 @@ export class NavigationUI {
         this.cardNextBtnEl.style.display = 'none'
       } else if (stop.isExit) {
         this.cardNextBtnEl.style.display = 'inline-flex'
-        this.cardNextBtnEl.textContent = 'Recomeçar'
+        this.cardNextBtnEl.textContent = t.cardRestart
         this.cardNextBtnEl.style.background = '#e5e7eb'
         this.cardNextBtnEl.style.color = '#111827'
         this.cardNextBtnEl.style.boxShadow = 'none'
       } else {
         this.cardNextBtnEl.style.display = 'inline-flex'
-        this.cardNextBtnEl.textContent = nextRecommendedStop?.isExit ? 'Ir p/ Saída →' : 'Próximo →'
+        this.cardNextBtnEl.textContent = nextRecommendedStop?.isExit ? t.cardGoExit : t.cardNext
         this.cardNextBtnEl.style.background = nextRecommendedStop?.isExit ? '#22c55e' : '#f5c518'
         this.cardNextBtnEl.style.color = nextRecommendedStop?.isExit ? '#ffffff' : '#111111'
         this.cardNextBtnEl.style.boxShadow = nextRecommendedStop?.isExit
@@ -1757,12 +2188,20 @@ export class NavigationUI {
     fx: number,
     fz: number
   ) {
+    this.lastDirectionSnapshot = {
+      dist,
+      arrivedNow,
+      activeStop,
+      camX,
+      camZ,
+      steerX,
+      steerZ,
+      fx,
+      fz,
+    }
+    const t = STRINGS[this.lang]
     if (this.distTextEl) {
-      const distStr = arrivedNow
-        ? 'CHEGOU'
-        : dist < 10
-          ? `${dist.toFixed(1).replace('.', ',')}m`
-          : `${Math.round(dist)}m`
+      const distStr = arrivedNow ? t.arrivedPill : formatMeters(dist, this.lang)
       if (this.distTextEl.textContent !== distStr) this.distTextEl.textContent = distStr
     }
     if (this.distPillEl && arrivedNow !== this.lastArrivedPillState) {
@@ -1772,12 +2211,14 @@ export class NavigationUI {
     }
 
     let nextMode: DirectionMode = this.currentDirMode || 'front'
-    let label = 'Siga em Frente'
+    let label = t.dirFront
     let iconRot = 0
 
     if (arrivedNow) {
       nextMode = 'arrived'
-      label = activeStop.isExit ? 'Chegou à Saída' : `Encontrou: ${activeStop.brand}`
+      label = activeStop.isExit
+        ? t.dirArrivedExit
+        : `${t.dirFoundPrefix} ${getStopBrandLabel(activeStop, this.lang)}`
     } else {
       const dx = steerX - camX
       const dz = steerZ - camZ
@@ -1795,19 +2236,19 @@ export class NavigationUI {
 
       if (absAngle <= frontLimit) {
         nextMode = 'front'
-        label = 'Siga em Frente'
+        label = t.dirFront
         iconRot = 0
       } else if (absAngle >= backLimit) {
         nextMode = 'back'
-        label = 'Dê Meia Volta'
+        label = t.dirBack
         iconRot = 180
       } else if (angleDeg > 0) {
         nextMode = 'right'
-        label = 'Vire à Direita'
+        label = t.dirRight
         iconRot = 90
       } else {
         nextMode = 'left'
-        label = 'Vire à Esquerda'
+        label = t.dirLeft
         iconRot = -90
       }
     }

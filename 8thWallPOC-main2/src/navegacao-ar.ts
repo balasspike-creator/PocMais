@@ -1,5 +1,5 @@
 import * as ecs from '@8thwall/ecs'
-import {ArVisualsController} from './nav/ar-visuals'
+import { ArVisualsController } from './nav/ar-visuals'
 import {
   CorridorRouteTracker,
   STEERING_LOOKAHEAD_M,
@@ -9,13 +9,16 @@ import {
   optimizeProductStopsOrder,
   rebuildNavigationGridFromWorld,
 } from './nav/grid-astar'
+import { STRINGS, getStopBrandLabel, resolveInitialLanguage } from './nav/i18n'
 import {
   extractSwingWithoutY,
   playArrivalChime,
+  speakGuidance,
+  stopGuidanceSpeech,
   unlockArrivalAudio,
   vibrateDevice,
 } from './nav/math'
-import {PositioningEngine} from './nav/positioning'
+import { PositioningEngine } from './nav/positioning'
 import {
   QrScannerController,
   buildCalibrationFromStation,
@@ -23,6 +26,7 @@ import {
 } from './nav/qr-scanner'
 import type {
   ActiveStop,
+  Language,
   NavGrid,
   QrStation,
   Quat4,
@@ -35,7 +39,7 @@ import {
   CHECKIN_DISMISS_DISTANCE_M,
   NavigationUI,
 } from './nav/ui'
-import {buildProductStopsFromScene, parseUrlProducts} from './nav/url-stops'
+import { buildProductStopsFromScene, parseUrlProducts } from './nav/url-stops'
 
 const MAP_SETTLE_MS = 1500
 const TEST_SPEED = 0.08
@@ -81,6 +85,13 @@ const runtime = {
   lastOffRouteToastAt: 0,
   nearPulseSentStopKey: '',
   lastDrawerRefreshAt: 0,
+  voiceEnabled: false,
+  lang: resolveInitialLanguage() as Language,
+  lastVoiceSpokenAt: 0,
+  lastVoiceDirMode: '',
+  voicePromptedNearKey: '',
+  onboardingHintShown: false,
+  onboardingBaselineSteps: -1,
 }
 
 const clearKeys = () => {
@@ -161,6 +172,13 @@ const onDeviceMotion = (e: DeviceMotionEvent) => {
   })
 
   if (stepped) {
+    if (
+      runtime.onboardingHintShown &&
+      runtime.onboardingBaselineSteps >= 0 &&
+      positioning.stepCount > runtime.onboardingBaselineSteps
+    ) {
+      ui.hideOnboardingTip()
+    }
     syncStepAndBannerUi()
   }
 }
@@ -264,6 +282,8 @@ const selectStop = (index: number, isManual = false) => {
   runtime.selectedStopIndex = clamped
   runtime.smoothDist = -1
   runtime.nearPulseSentStopKey = ''
+  runtime.lastVoiceDirMode = ''
+  runtime.voicePromptedNearKey = ''
   routeTracker.invalidateTargetOnly()
   visuals.arrowYawReady = false
   visuals.logoYawReady = false
@@ -287,6 +307,8 @@ const resetExperience = () => {
   runtime.routeOptimizedGridVersion = -1
   runtime.forceReoptimizeAfterQR = true
   runtime.nearPulseSentStopKey = ''
+  runtime.lastVoiceDirMode = ''
+  runtime.voicePromptedNearKey = ''
   positioning.stepCount = 0
   positioning.resetStepDetector()
   syncStepAndBannerUi()
@@ -319,15 +341,20 @@ const calibrateAtStation = (station: QrStation | null) => {
     if (runtime.checkedInKeys.size === 0 && !runtime.userManuallySelectedStop) {
       runtime.forceReoptimizeAfterQR = true
     }
-    if (station) vibrateDevice([35])
-    ui.showToast(`Posição: ${calib.label} ✓`)
+    if (station) vibrateDevice([55])
+    if (!runtime.onboardingHintShown) {
+      runtime.onboardingHintShown = true
+      runtime.onboardingBaselineSteps = positioning.stepCount
+      ui.showOnboardingTip()
+    }
+    ui.showToast(STRINGS[runtime.lang].qrCalibratedToast(calib.label))
   }
   closeScanner()
 }
 
 const openScanner = (startScreen = false) => {
   if (qrScanner.stations.length === 0) {
-    ui.showToast('Nenhum ponto QR configurado')
+    ui.showToast(STRINGS[runtime.lang].qrNoneToast)
     return
   }
   qrScanner.scannerOpen = true
@@ -349,7 +376,7 @@ const shouldShowArArrows = () =>
 const updateKeyboardMovement = (
   world: any,
   cameraEntity: any
-): {movedX: number; movedZ: number; hasInput: boolean} => {
+): { movedX: number; movedZ: number; hasInput: boolean } => {
   let inF = 0
   let inR = 0
   if (keys.w || keys.arrowup) inF += 1
@@ -374,7 +401,7 @@ const updateKeyboardMovement = (
   }
 
   const len = Math.hypot(inF, inR)
-  if (len === 0) return {movedX: 0, movedZ: 0, hasInput: false}
+  if (len === 0) return { movedX: 0, movedZ: 0, hasInput: false }
 
   let fx = 0
   let fz = -1
@@ -400,7 +427,7 @@ const updateKeyboardMovement = (
     y: pos.y,
     z: pos.z + dz,
   })
-  return {movedX: dx, movedZ: dz, hasInput: true}
+  return { movedX: dx, movedZ: dz, hasInput: true }
 }
 
 const readRawCameraPose = (world: any, cameraEntity: any): RawCameraPose => {
@@ -408,9 +435,9 @@ const readRawCameraPose = (world: any, cameraEntity: any): RawCameraPose => {
   let camX = 0
   let camY = 1.38
   let camZ = 0
-  let fwd3D = {x: 0, y: 0, z: -1}
-  let up3D = {x: 0, y: 1, z: 0}
-  let quat: Quat4 = {x: 0, y: 0, z: 0, w: 1}
+  let fwd3D = { x: 0, y: 0, z: -1 }
+  let up3D = { x: 0, y: 1, z: 0 }
+  let quat: Quat4 = { x: 0, y: 0, z: 0, w: 1 }
 
   if (activeCam) {
     activeCam.updateMatrixWorld?.(true)
@@ -439,7 +466,7 @@ const readRawCameraPose = (world: any, cameraEntity: any): RawCameraPose => {
     const e = activeCam.matrixWorld?.elements
     if (e && e.length >= 16) {
       const ul = Math.hypot(e[4], e[5], e[6])
-      if (ul > 1e-4) up3D = {x: e[4] / ul, y: e[5] / ul, z: e[6] / ul}
+      if (ul > 1e-4) up3D = { x: e[4] / ul, y: e[5] / ul, z: e[6] / ul }
     }
 
     if (typeof activeCam.getWorldQuaternion === 'function') {
@@ -493,12 +520,12 @@ const orientLogoForMinimap = (
   const dz = viewerZ - logoZ
   if (Math.hypot(dx, dz) < 0.05) return
 
-  let baseSwing: Quat4 = {x: 0, y: 0, z: 0, w: 1}
+  let baseSwing: Quat4 = { x: 0, y: 0, z: 0, w: 1 }
   try {
     const q0 = ecs.Quaternion.get(world, eid)
     if (q0) baseSwing = extractSwingWithoutY(q0)
   } catch {
-    baseSwing = {x: 0, y: 0, z: 0, w: 1}
+    baseSwing = { x: 0, y: 0, z: 0, w: 1 }
   }
   const base = visuals.logoBaseSwing.get(eid) || baseSwing
   if (!visuals.logoBaseSwing.has(eid)) visuals.logoBaseSwing.set(eid, base)
@@ -519,7 +546,7 @@ const computeDistanceToStop = (world: any, stop: ActiveStop | null, fromX: numbe
   try {
     const tmp = ecs.math.vec3.zero()
     world.transform.getWorldPosition(stop.eid, tmp)
-    return computePathAStar(runtime.navGrid, {x: fromX, z: fromZ}, {x: tmp.x, z: tmp.z}).distance
+    return computePathAStar(runtime.navGrid, { x: fromX, z: fromZ }, { x: tmp.x, z: tmp.z }).distance
   } catch {
     return null
   }
@@ -534,6 +561,71 @@ const refreshRouteDrawerDistances = (world: any) => {
     if (d != null) distByKey[s.key] = d
   }
   ui.renderRouteDrawer(runtime.stops, runtime.checkedInKeys, runtime.selectedStopIndex, distByKey)
+}
+
+const maybeSpeakGuidance = (phrase: string, force = false, now = performance.now()) => {
+  if (!runtime.voiceEnabled || !phrase) return
+  if (!force && now - runtime.lastVoiceSpokenAt < 2800) return
+  runtime.lastVoiceSpokenAt = now
+  speakGuidance(phrase, runtime.lang)
+}
+
+const reoptimizeRemainingFromHere = (world: any) => {
+  if (!world || runtime.stops.length === 0) return
+  const t = STRINGS[runtime.lang]
+  const productStops = runtime.stops.filter((s) => !s.isExit)
+  const exitStop = runtime.stops.find((s) => s.isExit) || null
+  const checkedStops = productStops.filter((s) => runtime.checkedInKeys.has(s.key))
+  const remainingStops = productStops.filter((s) => !runtime.checkedInKeys.has(s.key))
+  if (remainingStops.length < 2) {
+    ui.showToast(t.reorderOnlyOneToast)
+    return
+  }
+
+  const from = positioning.smoothReady
+    ? {x: positioning.displayPos.x, z: positioning.displayPos.z}
+    : positioning.startPos
+      ? {x: positioning.startPos.x, z: positioning.startPos.z}
+      : {x: 0, z: 0}
+
+  const reorderedRemaining = optimizeProductStopsOrder(
+    () => ecs.math.vec3.zero(),
+    world,
+    runtime.navGrid,
+    from,
+    remainingStops,
+    exitStop
+  )
+
+  runtime.optimizedKeyOrder = [...checkedStops.map((s) => s.key), ...reorderedRemaining]
+  const rank = new Map<string, number>()
+  runtime.optimizedKeyOrder.forEach((k, idx) => rank.set(k, idx))
+  const sortedProducts = [...productStops].sort(
+    (a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999)
+  )
+  runtime.stops = exitStop ? [...sortedProducts, exitStop] : sortedProducts
+  runtime.userManuallySelectedStop = false
+  runtime.routeOptimizedGridVersion = runtime.navGridVersion
+  runtime.forceReoptimizeAfterQR = false
+  runtime.pendingRouteOptimize = false
+  runtime.lastDrawerRefreshAt = 0
+
+  const wasDrawerOpen = ui.routeDrawerOpen
+  const targetIdx = Math.min(checkedStops.length, Math.max(0, runtime.stops.length - 1))
+  selectStop(targetIdx, false)
+  ui.syncDropdownOptions(runtime.stops, runtime.checkedInKeys, runtime.selectedStopIndex)
+  if (wasDrawerOpen) {
+    ui.routeDrawerOpen = true
+    if (ui.stopsDrawerEl) ui.stopsDrawerEl.style.display = 'flex'
+    refreshRouteDrawerDistances(world)
+  }
+
+  const nextStop = runtime.stops[runtime.selectedStopIndex]
+  ui.showToast(
+    nextStop
+      ? t.reorderDoneToast(getStopBrandLabel(nextStop, runtime.lang))
+      : t.reorderDefaultToast
+  )
 }
 
 const resetRuntimeOnAdd = () => {
@@ -566,6 +658,14 @@ const resetRuntimeOnAdd = () => {
   runtime.lastOffRouteToastAt = 0
   runtime.nearPulseSentStopKey = ''
   runtime.lastDrawerRefreshAt = 0
+  runtime.voiceEnabled = false
+  runtime.lang = resolveInitialLanguage()
+  runtime.lastVoiceSpokenAt = 0
+  runtime.lastVoiceDirMode = ''
+  runtime.voicePromptedNearKey = ''
+  runtime.onboardingHintShown = false
+  runtime.onboardingBaselineSteps = -1
+  stopGuidanceSpeech()
 }
 
 ecs.registerComponent({
@@ -653,7 +753,7 @@ ecs.registerComponent({
       if (cam) {
         const p = ecs.Position.get(world, cam)
         if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
-          positioning.startPos = {x: p.x, y: Number.isFinite(p.y) ? p.y : 1.38, z: p.z}
+          positioning.startPos = { x: p.x, y: Number.isFinite(p.y) ? p.y : 1.38, z: p.z }
           console.log('[navegacao-ar] ponto de partida (editor):', p.x.toFixed(2), p.z.toFixed(2))
         }
       }
@@ -674,14 +774,14 @@ ecs.registerComponent({
     ui.create({
       onSelectStop: (idx, manual) => {
         unlockArrivalAudio()
-        if (manual) vibrateDevice([12])
+        if (manual) vibrateDevice([25])
         selectStop(idx, manual)
       },
       onRequestStepPermission: requestStepPermission,
       shouldRequestStepPermission: () => runtime.stepPermissionNeeded,
       onOpenScanner: () => {
         unlockArrivalAudio()
-        vibrateDevice([12])
+        vibrateDevice([25])
         openScanner(false)
       },
       onCloseScanner: closeScanner,
@@ -692,7 +792,7 @@ ecs.registerComponent({
       },
       onNextRecommended: () => {
         unlockArrivalAudio()
-        vibrateDevice([12])
+        vibrateDevice([25])
         const active = runtime.stops[runtime.selectedStopIndex]
         if (active?.isExit) {
           resetExperience()
@@ -702,23 +802,80 @@ ecs.registerComponent({
       },
       onRestart: resetExperience,
       onToggleMinimapExpand: (expanded) => {
-        vibrateDevice([12])
+        vibrateDevice([25])
         visuals.setMinimapExpanded(expanded)
       },
       onZoomMinimap: (factor) => {
-        vibrateDevice([12])
+        vibrateDevice([25])
         visuals.adjustMinimapZoom(factor)
       },
       onOpenRouteList: () => {
-        vibrateDevice([12])
+        vibrateDevice([25])
         refreshRouteDrawerDistances(world)
       },
+      onReoptimizeRemaining: () => {
+        vibrateDevice([25])
+        reoptimizeRemainingFromHere(world)
+      },
+      onToggleVoice: (enabled) => {
+        unlockArrivalAudio()
+        vibrateDevice([25])
+        const t = STRINGS[runtime.lang]
+        runtime.voiceEnabled = enabled
+        runtime.lastVoiceDirMode = ''
+        if (enabled) {
+          runtime.lastVoiceSpokenAt = performance.now()
+          const active = runtime.stops[runtime.selectedStopIndex]
+          const brand = active ? getStopBrandLabel(active, runtime.lang) : ''
+          speakGuidance(
+            active ? t.voiceEnabledWithStop(brand) : t.voiceEnabledNoStop,
+            runtime.lang
+          )
+          ui.showToast(t.voiceEnabledToast)
+        } else {
+          stopGuidanceSpeech()
+          ui.showToast(t.voiceDisabledToast)
+        }
+      },
+      onToggleLanguage: (lang) => {
+        unlockArrivalAudio()
+        vibrateDevice([25])
+        runtime.lang = lang
+        runtime.lastVoiceDirMode = ''
+        const t = STRINGS[lang]
+        runtime.selectedStopIndex = ui.syncDropdownOptions(
+          runtime.stops,
+          runtime.checkedInKeys,
+          runtime.selectedStopIndex
+        )
+        const nextRecIdx = getNextRecommendedStopIndex(runtime.selectedStopIndex)
+        ui.updateProductCard(
+          runtime.stops,
+          runtime.checkedInKeys,
+          runtime.selectedStopIndex,
+          nextRecIdx !== runtime.selectedStopIndex ? runtime.stops[nextRecIdx] : null
+        )
+        syncStepAndBannerUi()
+        if (ui.routeDrawerOpen) refreshRouteDrawerDistances(world)
+        ui.showToast(t.langChangedToast)
+        if (runtime.voiceEnabled) {
+          runtime.lastVoiceSpokenAt = performance.now()
+          const active = runtime.stops[runtime.selectedStopIndex]
+          const brand = active ? getStopBrandLabel(active, lang) : ''
+          speakGuidance(active ? t.voiceEnabledWithStop(brand) : t.voiceEnabledNoStop, lang)
+        }
+      },
+      onCheckinPauseToggle: () => {
+        vibrateDevice([25])
+      },
+      initialLang: runtime.lang,
     })
     syncStepAndBannerUi()
   },
 
   remove: (world) => {
     qrScanner.dispose()
+    stopGuidanceSpeech()
     removeKeyboard()
     removeTrackingListener()
     stopStepListener()
@@ -783,10 +940,10 @@ ecs.registerComponent({
 
     // 1. Setup QR stations & initial scanner modal
     const stations: QrStation[] = []
-    if (pontoQR1) stations.push({index: 0, code: nomeQR1 || 'qr1', label: nomeQR1 || 'QR 1', eid: pontoQR1})
-    if (pontoQR2) stations.push({index: 1, code: nomeQR2 || 'qr2', label: nomeQR2 || 'QR 2', eid: pontoQR2})
-    if (pontoQR3) stations.push({index: 2, code: nomeQR3 || 'qr3', label: nomeQR3 || 'QR 3', eid: pontoQR3})
-    if (pontoQR4) stations.push({index: 3, code: nomeQR4 || 'qr4', label: nomeQR4 || 'QR 4', eid: pontoQR4})
+    if (pontoQR1) stations.push({ index: 0, code: nomeQR1 || 'qr1', label: nomeQR1 || 'QR 1', eid: pontoQR1 })
+    if (pontoQR2) stations.push({ index: 1, code: nomeQR2 || 'qr2', label: nomeQR2 || 'QR 2', eid: pontoQR2 })
+    if (pontoQR3) stations.push({ index: 2, code: nomeQR3 || 'qr3', label: nomeQR3 || 'QR 3', eid: pontoQR3 })
+    if (pontoQR4) stations.push({ index: 3, code: nomeQR4 || 'qr4', label: nomeQR4 || 'QR 4', eid: pontoQR4 })
     qrScanner.stations = stations
     ui.syncQrQuickButtons(
       stations,
@@ -870,24 +1027,24 @@ ecs.registerComponent({
     }
 
     // 4. Target mapping & optimal order calculation
-    const sceneTargets: {id: string; eid: any; name: string}[] = []
-    if (alvo1) sceneTargets.push({id: 'alvo1', eid: alvo1, name: nomeAlvo1 || 'Kinder'})
-    if (alvo2) sceneTargets.push({id: 'alvo2', eid: alvo2, name: nomeAlvo2 || 'Gucci'})
-    if (alvo3) sceneTargets.push({id: 'alvo3', eid: alvo3, name: nomeAlvo3 || 'Toblerone'})
-    if (alvo4) sceneTargets.push({id: 'alvo4', eid: alvo4, name: nomeAlvo4 || 'Chanel'})
-    if (alvo5) sceneTargets.push({id: 'alvo5', eid: alvo5, name: nomeAlvo5 || 'Bacalhoa'})
+    const sceneTargets: { id: string; eid: any; name: string }[] = []
+    if (alvo1) sceneTargets.push({ id: 'alvo1', eid: alvo1, name: nomeAlvo1 || 'Kinder' })
+    if (alvo2) sceneTargets.push({ id: 'alvo2', eid: alvo2, name: nomeAlvo2 || 'Gucci' })
+    if (alvo3) sceneTargets.push({ id: 'alvo3', eid: alvo3, name: nomeAlvo3 || 'Toblerone' })
+    if (alvo4) sceneTargets.push({ id: 'alvo4', eid: alvo4, name: nomeAlvo4 || 'Chanel' })
+    if (alvo5) sceneTargets.push({ id: 'alvo5', eid: alvo5, name: nomeAlvo5 || 'Bacalhoa' })
     if (sceneTargets.length === 0 && !alvoSaida) return
 
     const productStops = buildProductStopsFromScene(runtime.urlItems, sceneTargets)
     const exitStop: ActiveStop | null = alvoSaida
       ? {
-          key: 'saida_final',
-          eid: alvoSaida,
-          brand: nomeAlvoSaida || 'Saída',
-          product: 'Dirija-se à saída da loja',
-          image: '',
-          isExit: true,
-        }
+        key: 'saida_final',
+        eid: alvoSaida,
+        brand: nomeAlvoSaida || 'Saída',
+        product: 'Dirija-se à saída da loja',
+        image: '',
+        isExit: true,
+      }
       : null
 
     const rawStopsSig = `${productStops.map((st) => st.key).join('|')}#${exitStop ? exitStop.eid : ''}`
@@ -907,10 +1064,10 @@ ecs.registerComponent({
       runtime.lastRawStopsSignature = rawStopsSig
       runtime.routeOptimizedGridVersion = runtime.navGridVersion
       const from: WorldPoint = positioning.smoothReady
-        ? {x: positioning.displayPos.x, z: positioning.displayPos.z}
+        ? { x: positioning.displayPos.x, z: positioning.displayPos.z }
         : positioning.startPos
-          ? {x: positioning.startPos.x, z: positioning.startPos.z}
-          : {x: 0, z: 0}
+          ? { x: positioning.startPos.x, z: positioning.startPos.z }
+          : { x: 0, z: 0 }
       const t0 = performance.now()
       runtime.optimizedKeyOrder = optimizeProductStopsOrder(
         () => ecs.math.vec3.zero(),
@@ -977,7 +1134,7 @@ ecs.registerComponent({
 
     const targetPos = ecs.math.vec3.zero()
     world.transform.getWorldPosition(activeStop.eid, targetPos)
-    visuals.activeTargetWorldPos = {x: targetPos.x, y: targetPos.y, z: targetPos.z}
+    visuals.activeTargetWorldPos = { x: targetPos.x, y: targetPos.y, z: targetPos.z }
 
     // 5. Activate or deactivate PDR listener & update hybrid SLAM+PDR positioning
     const stepMode = resolveStepMode(modoPassos)
@@ -1028,24 +1185,26 @@ ecs.registerComponent({
     const route = routeTracker.update(
       runtime.navGrid,
       runtime.navGridVersion,
-      {x: pose.camX, z: pose.camZ},
-      {x: targetPos.x, z: targetPos.z},
+      { x: pose.camX, z: pose.camZ },
+      { x: targetPos.x, z: targetPos.z },
       stopKey,
       now
     )
     if (route.offRouteRecalculated && now - runtime.lastOffRouteToastAt > 6000) {
       runtime.lastOffRouteToastAt = now
-      ui.showToast(`Percurso atualizado para ${activeStop.brand}`)
+      ui.showToast(
+        STRINGS[runtime.lang].routeUpdatedToast(getStopBrandLabel(activeStop, runtime.lang))
+      )
     }
 
     if (
       route.remainingPath.length >= 2 &&
       (routeTracker.visualDirty ||
         Math.hypot(pose.camX - visuals.routeVisualFrom.x, pose.camZ - visuals.routeVisualFrom.z) >
-          0.04)
+        0.04)
     ) {
       routeTracker.visualDirty = false
-      visuals.routeVisualFrom = {x: pose.camX, z: pose.camZ}
+      visuals.routeVisualFrom = { x: pose.camX, z: pose.camZ }
       visuals.updateMinimapRouteVisual(world, runtime.navGrid, runtime.floorY, route.remainingPath)
       if (!visuals.routeLineMesh) routeTracker.visualDirty = true
     }
@@ -1072,7 +1231,18 @@ ecs.registerComponent({
       runtime.nearPulseSentStopKey !== activeStop.key
     ) {
       runtime.nearPulseSentStopKey = activeStop.key
-      vibrateDevice([18])
+      vibrateDevice([45])
+      if (runtime.voicePromptedNearKey !== activeStop.key) {
+        runtime.voicePromptedNearKey = activeStop.key
+        const t = STRINGS[runtime.lang]
+        maybeSpeakGuidance(
+          activeStop.isExit
+            ? t.voiceNearExit
+            : `${t.voiceNearPrefix} ${getStopBrandLabel(activeStop, runtime.lang)}`,
+          true,
+          now
+        )
+      }
     }
 
     // 7. Synchronized single 3D AR arrow & minimap ribbon
@@ -1109,7 +1279,7 @@ ecs.registerComponent({
 
     // 8. Check-in ticket auto-dismiss, arrival events & HUD updates
     if (ui.checkinShownAt) {
-      let expired = now - ui.checkinShownAt >= CHECKIN_AUTO_DISMISS_MS
+      let expired = !ui.checkinTimerPaused && now - ui.checkinShownAt >= CHECKIN_AUTO_DISMISS_MS
       if (!expired && ui.checkinStopEid) {
         const p = ecs.math.vec3.zero()
         world.transform.getWorldPosition(ui.checkinStopEid, p)
@@ -1129,14 +1299,20 @@ ecs.registerComponent({
         if (!runtime.exitReached) {
           runtime.exitReached = true
           positioning.resetStepDetector()
-          vibrateDevice([40, 50, 40, 50, 85])
+          vibrateDevice([75, 50, 75, 50, 120])
           playArrivalChime(true)
+          maybeSpeakGuidance(STRINGS[runtime.lang].voiceArrivedExit, true, now)
           ui.showExitModal()
         }
       } else if (!runtime.checkedInKeys.has(activeStop.key)) {
         runtime.checkedInKeys.add(activeStop.key)
-        vibrateDevice([35, 55, 65])
+        vibrateDevice([75, 55, 95])
         playArrivalChime(false)
+        maybeSpeakGuidance(
+          `${STRINGS[runtime.lang].voiceArrivedPrefix} ${getStopBrandLabel(activeStop, runtime.lang)}`,
+          true,
+          now
+        )
         runtime.selectedStopIndex = ui.syncDropdownOptions(
           runtime.stops,
           runtime.checkedInKeys,
@@ -1171,5 +1347,30 @@ ecs.registerComponent({
       pose.fx,
       pose.fz
     )
+
+    const dirMode = ui.getCurrentDirectionMode()
+    if (
+      runtime.voiceEnabled &&
+      dirMode &&
+      dirMode !== 'arrived' &&
+      !arrivedNow &&
+      !qrScanner.awaitingStartCalib &&
+      !runtime.exitReached &&
+      ui.checkinShownAt === 0 &&
+      dirMode !== runtime.lastVoiceDirMode &&
+      now - runtime.lastVoiceSpokenAt >= 2800
+    ) {
+      runtime.lastVoiceDirMode = dirMode
+      const t = STRINGS[runtime.lang]
+      const phrase =
+        dirMode === 'right'
+          ? t.voiceRight
+          : dirMode === 'left'
+            ? t.voiceLeft
+            : dirMode === 'back'
+              ? t.voiceBack
+              : t.voiceFront
+      maybeSpeakGuidance(phrase, false, now)
+    }
   },
 })

@@ -1,5 +1,6 @@
 export type DirectionMode = 'arrived' | 'front' | 'right' | 'left' | 'back'
 export type StepPhase = 'waiting' | 'positivePeak'
+export type Language = 'pt' | 'en'
 
 export interface Vec2 {
   x: number

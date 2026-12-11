@@ -816,6 +816,7 @@ export class ArVisualsController {
       let logoModified = false
       let savedX = 0, savedY = 0, savedZ = 0
       let savedQx = 0, savedQy = 0, savedQz = 0, savedQw = 1
+      let savedSx = 1, savedSyScale = 1, savedSz = 1
       let savedAutoUpdate = true
       let savedVisible = true
 
@@ -827,6 +828,9 @@ export class ArVisualsController {
         savedQy = logoObj.quaternion.y
         savedQz = logoObj.quaternion.z
         savedQw = logoObj.quaternion.w
+        savedSx = logoObj.scale?.x ?? 1
+        savedSyScale = logoObj.scale?.y ?? 1
+        savedSz = logoObj.scale?.z ?? 1
         savedAutoUpdate = logoObj.matrixAutoUpdate
         savedVisible = logoObj.visible
 
@@ -900,13 +904,18 @@ export class ArVisualsController {
             w: cy * baseSwing.w - sy * baseSwing.y,
           }
 
-          // Rotate visual center offset around worldQ so ANY off-center GLB (Kinder, Chanel, Gucci)
-          // spins strictly around its own center instead of orbiting in a circle!
-          const sx = logoObj.scale?.x ?? 1
-          const syScale = logoObj.scale?.y ?? 1
-          const sz = logoObj.scale?.z ?? 1
+          // Gentle ±6% scale pulse when < 4m / arrived; compute rotCenter with scaled dimensions
+          // so off-center GLBs pulse around their visual center rather than orbiting.
+          const pulseActive = this.arrowRender.nearTarget || this.arrowRender.arrivedNow
+          const pulseFactor = pulseActive ? 1 + Math.sin(logoNow * 0.0055) * 0.06 : 1
+          const pulseSx = savedSx * pulseFactor
+          const pulseSy = savedSyScale * pulseFactor
+          const pulseSz = savedSz * pulseFactor
+          if (logoObj.scale?.set) {
+            logoObj.scale.set(pulseSx, pulseSy, pulseSz)
+          }
           const rotCenter = rotateVecByQuat(
-            {x: centerLocal.x * sx, y: centerLocal.y * syScale, z: centerLocal.z * sz},
+            {x: centerLocal.x * pulseSx, y: centerLocal.y * pulseSy, z: centerLocal.z * pulseSz},
             worldQ
           )
 
@@ -957,6 +966,7 @@ export class ArVisualsController {
         if (logoModified && logoObj) {
           logoObj.position.set(savedX, savedY, savedZ)
           logoObj.quaternion.set(savedQx, savedQy, savedQz, savedQw)
+          if (logoObj.scale?.set) logoObj.scale.set(savedSx, savedSyScale, savedSz)
           logoObj.visible = savedVisible
           logoObj.matrixAutoUpdate = savedAutoUpdate
           if (this.savedLogoMatrix && logoObj.matrix) logoObj.matrix.copy(this.savedLogoMatrix)

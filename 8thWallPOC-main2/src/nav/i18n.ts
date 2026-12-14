@@ -6,6 +6,15 @@ export interface NavStrings {
   qrTitle: string
   voiceEnableTitle: string
   voiceDisableTitle: string
+  backBtnTitle: string
+  confirmExitTitle: string
+  confirmExitDesc: string
+  confirmExitStay: string
+  confirmExitLeave: string
+  exitCollectedLabel: (done: number, total: number) => string
+  exitCollectedEmpty: string
+  exitViewListTitle: string
+  exitReturnedToast: string
   langToggleTitle: string
   onboardingTip: string
   stepPermissionBtn: string
@@ -87,6 +96,15 @@ export const STRINGS: Record<Language, NavStrings> = {
     qrTitle: 'Recalibrar posição por QR Code',
     voiceEnableTitle: 'Ativar orientação por voz',
     voiceDisableTitle: 'Desativar orientação por voz',
+    backBtnTitle: 'Voltar / Sair',
+    confirmExitTitle: 'Sair da navegação?',
+    confirmExitDesc: 'Tem a certeza de que pretende sair e voltar à página anterior?',
+    confirmExitStay: 'Continuar',
+    confirmExitLeave: 'Sair',
+    exitCollectedLabel: (done, total) => `${done}/${total} produtos recolhidos`,
+    exitCollectedEmpty: 'Nenhum produto recolhido neste percurso.',
+    exitViewListTitle: 'Ver lista de produtos recolhidos',
+    exitReturnedToast: 'Voltou ao início',
     langToggleTitle: 'Mudar idioma (PT / EN)',
     onboardingTip: 'Caminhe naturalmente · toque em 1/5 ▾ para ver toda a lista',
     stepPermissionBtn: 'Ativar sensores de movimento',
@@ -172,6 +190,15 @@ export const STRINGS: Record<Language, NavStrings> = {
     qrTitle: 'Recalibrate position with QR Code',
     voiceEnableTitle: 'Enable voice guidance',
     voiceDisableTitle: 'Mute voice guidance',
+    backBtnTitle: 'Back / Exit',
+    confirmExitTitle: 'Leave navigation?',
+    confirmExitDesc: 'Are you sure you want to leave and return to the previous page?',
+    confirmExitStay: 'Stay',
+    confirmExitLeave: 'Leave',
+    exitCollectedLabel: (done, total) => `${done}/${total} products collected`,
+    exitCollectedEmpty: 'No products collected on this route.',
+    exitViewListTitle: 'View collected products',
+    exitReturnedToast: 'Returned to start',
     langToggleTitle: 'Switch language (PT / EN)',
     onboardingTip: 'Walk naturally · tap 1/5 ▾ to view full list',
     stepPermissionBtn: 'Enable motion sensors',

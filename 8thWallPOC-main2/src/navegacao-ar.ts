@@ -367,6 +367,48 @@ const openScanner = (startScreen = false) => {
   }
 }
 
+const isSafeReturnUrl = (raw?: string | null): string | null => {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+    return trimmed
+  }
+  try {
+    const u = new URL(trimmed, window.location.origin)
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.href
+  } catch {
+    // ignore invalid URL
+  }
+  return null
+}
+
+const performExitNavigation = () => {
+  stopGuidanceSpeech()
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const explicitReturn = isSafeReturnUrl(params.get('returnUrl') || params.get('back'))
+    if (explicitReturn) {
+      window.location.href = explicitReturn
+      return
+    }
+    if (window.history.length > 1) {
+      window.history.back()
+      return
+    }
+    const safeRef = isSafeReturnUrl(document.referrer)
+    if (safeRef) {
+      window.location.href = safeRef
+      return
+    }
+  } catch {
+    // fallback below
+  }
+  resetExperience()
+  openScanner(true)
+  ui.showToast(STRINGS[runtime.lang].exitReturnedToast)
+}
+
 const shouldShowArArrows = () =>
   !runtime.exitReached &&
   !qrScanner.scannerOpen &&
@@ -583,10 +625,10 @@ const reoptimizeRemainingFromHere = (world: any) => {
   }
 
   const from = positioning.smoothReady
-    ? {x: positioning.displayPos.x, z: positioning.displayPos.z}
+    ? { x: positioning.displayPos.x, z: positioning.displayPos.z }
     : positioning.startPos
-      ? {x: positioning.startPos.x, z: positioning.startPos.z}
-      : {x: 0, z: 0}
+      ? { x: positioning.startPos.x, z: positioning.startPos.z }
+      : { x: 0, z: 0 }
 
   const reorderedRemaining = optimizeProductStopsOrder(
     () => ecs.math.vec3.zero(),
@@ -867,6 +909,13 @@ ecs.registerComponent({
       },
       onCheckinPauseToggle: () => {
         vibrateDevice([25])
+      },
+      onBackPress: () => {
+        vibrateDevice([25])
+      },
+      onConfirmExit: () => {
+        vibrateDevice([25])
+        performExitNavigation()
       },
       initialLang: runtime.lang,
     })
@@ -1302,7 +1351,7 @@ ecs.registerComponent({
           vibrateDevice([75, 50, 75, 50, 120])
           playArrivalChime(true)
           maybeSpeakGuidance(STRINGS[runtime.lang].voiceArrivedExit, true, now)
-          ui.showExitModal()
+          ui.showExitModal(runtime.stops, runtime.checkedInKeys)
         }
       } else if (!runtime.checkedInKeys.has(activeStop.key)) {
         runtime.checkedInKeys.add(activeStop.key)

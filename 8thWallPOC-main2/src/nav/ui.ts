@@ -167,6 +167,7 @@ export class NavigationUI {
   stepInfoEl: HTMLDivElement | null = null
   stepPermBtnEl: HTMLButtonElement | null = null
   qrBtnEl: HTMLButtonElement | null = null
+  backBtnEl: HTMLButtonElement | null = null
   voiceBtnEl: HTMLButtonElement | null = null
   voiceEnabled = false
   langBtnEl: HTMLButtonElement | null = null
@@ -214,7 +215,18 @@ export class NavigationUI {
   private exitBadgeEl: HTMLDivElement | null = null
   private exitTitleEl: HTMLDivElement | null = null
   private exitSubtitleEl: HTMLDivElement | null = null
+  private exitSummaryBtnEl: HTMLButtonElement | null = null
+  private exitCollectedTextEl: HTMLSpanElement | null = null
+  private exitListChevronEl: HTMLSpanElement | null = null
+  private exitCollectedListEl: HTMLDivElement | null = null
   private exitRestartBtnEl: HTMLButtonElement | null = null
+  private exitListOpen = false
+  private lastExitArgs: {stops: ActiveStop[]; checkedKeys: Set<string>} | null = null
+  confirmExitOverlayEl: HTMLDivElement | null = null
+  private confirmExitTitleEl: HTMLDivElement | null = null
+  private confirmExitDescEl: HTMLDivElement | null = null
+  private confirmExitStayBtnEl: HTMLButtonElement | null = null
+  private confirmExitLeaveBtnEl: HTMLButtonElement | null = null
   private drawerTitleEl: HTMLDivElement | null = null
   private miniTagEl: HTMLDivElement | null = null
   private zoomInBtnEl: HTMLButtonElement | null = null
@@ -255,6 +267,8 @@ export class NavigationUI {
     onReoptimizeRemaining: () => void
     onToggleVoice: (enabled: boolean) => void
     onToggleLanguage: (lang: Language) => void
+    onBackPress?: () => void
+    onConfirmExit: () => void
     onCheckinPauseToggle?: (paused: boolean) => void
     initialLang?: Language
   }) {
@@ -313,10 +327,12 @@ export class NavigationUI {
       pointer-events: auto;
     `
 
-    this.voiceBtnEl = document.createElement('button')
-    this.voiceBtnEl.type = 'button'
-    this.voiceBtnEl.className = 'ar-nav-pressable'
-    this.voiceBtnEl.style.cssText = `
+    this.backBtnEl = document.createElement('button')
+    this.backBtnEl.type = 'button'
+    this.backBtnEl.className = 'ar-nav-pressable'
+    this.backBtnEl.setAttribute('data-action', 'back-exit')
+    this.backBtnEl.title = STRINGS[this.lang].backBtnTitle
+    this.backBtnEl.style.cssText = `
       flex-shrink: 0;
       display: inline-flex;
       align-items: center;
@@ -325,17 +341,23 @@ export class NavigationUI {
       height: 36px;
       padding: 0;
       border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(12, 15, 22, 0.88);
+      color: #e2e8f0;
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       cursor: pointer;
       touch-action: manipulation;
     `
-    this.syncVoiceButtonVisual(false)
-    this.voiceBtnEl.addEventListener('click', () => {
-      this.voiceEnabled = !this.voiceEnabled
-      this.syncVoiceButtonVisual(this.voiceEnabled)
-      callbacks.onToggleVoice(this.voiceEnabled)
+    this.backBtnEl.innerHTML = `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+        <path d="M15 18l-6-6 6-6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `
+    this.backBtnEl.addEventListener('click', () => {
+      callbacks.onBackPress?.()
+      this.openConfirmExitModal()
     })
 
     const topBar = document.createElement('div')
@@ -449,7 +471,7 @@ export class NavigationUI {
       callbacks.onToggleLanguage(next)
     })
 
-    topRow.append(this.voiceBtnEl, topBar, this.langBtnEl)
+    topRow.append(this.backBtnEl, topBar, this.langBtnEl)
 
     // Modern scrollable stop chip carousel + accessible hidden select + QR action button
     const subRow = document.createElement('div')
@@ -976,29 +998,32 @@ export class NavigationUI {
     this.exitOverlayEl.style.cssText = `
       display: none;
       position: absolute;
-      top: 36%;
+      top: 40%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: calc(100% - 44px);
-      max-width: 340px;
+      width: calc(100% - 40px);
+      max-width: 350px;
+      max-height: 68vh;
       box-sizing: border-box;
       flex-direction: column;
       align-items: center;
       text-align: center;
       gap: 10px;
-      padding: 24px 24px;
+      padding: 22px 20px;
       border-radius: 24px;
       background: rgba(12, 16, 24, 0.96);
       border: 2px solid #22c55e;
       color: #ffffff;
       box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
       backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       pointer-events: auto;
+      z-index: 6;
       animation: arNavCheckinPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     `
     const exitIcon = document.createElement('div')
     exitIcon.innerHTML = `
-      <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+      <svg width="52" height="52" viewBox="0 0 56 56" fill="none">
         <circle cx="28" cy="28" r="26" fill="#22c55e"/>
         <path d="M17 29.5L24.5 37L39.5 20.5" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
@@ -1006,7 +1031,7 @@ export class NavigationUI {
     this.exitBadgeEl = document.createElement('div')
     this.exitBadgeEl.textContent = STRINGS[this.lang].exitBadge
     this.exitBadgeEl.style.cssText = `
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 800;
       letter-spacing: 0.14em;
       color: #22c55e;
@@ -1016,16 +1041,76 @@ export class NavigationUI {
     `
     this.exitTitleEl = document.createElement('div')
     this.exitTitleEl.textContent = STRINGS[this.lang].exitTitle
-    this.exitTitleEl.style.cssText = 'font-size: 20px; font-weight: 800; line-height: 1.25;'
+    this.exitTitleEl.style.cssText = 'font-size: 19px; font-weight: 800; line-height: 1.25;'
     this.exitSubtitleEl = document.createElement('div')
     this.exitSubtitleEl.textContent = STRINGS[this.lang].exitSubtitle
-    this.exitSubtitleEl.style.cssText = 'font-size: 14px; color: #cbd5e1; margin-bottom: 4px;'
+    this.exitSubtitleEl.style.cssText = 'font-size: 13px; color: #cbd5e1;'
+
+    this.exitSummaryBtnEl = document.createElement('button')
+    this.exitSummaryBtnEl.type = 'button'
+    this.exitSummaryBtnEl.className = 'ar-nav-pressable'
+    this.exitSummaryBtnEl.setAttribute('data-action', 'toggle-exit-collected')
+    this.exitSummaryBtnEl.setAttribute('aria-expanded', 'false')
+    this.exitSummaryBtnEl.title = STRINGS[this.lang].exitViewListTitle
+    this.exitSummaryBtnEl.style.cssText = `
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(74, 222, 128, 0.45);
+      background: rgba(34, 197, 94, 0.14);
+      color: #dcfce7;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    const exitListIcon = document.createElement('span')
+    exitListIcon.style.cssText = 'display: inline-flex; align-items: center; color: #4ade80;'
+    exitListIcon.innerHTML = `
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+        <path d="M9 6h11M9 12h11M9 18h11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `
+    this.exitCollectedTextEl = document.createElement('span')
+    this.exitCollectedTextEl.textContent = STRINGS[this.lang].exitCollectedLabel(0, 0)
+    this.exitListChevronEl = document.createElement('span')
+    this.exitListChevronEl.textContent = '▾'
+    this.exitListChevronEl.style.cssText =
+      'font-size: 11px; color: #86efac; transition: transform 0.2s ease;'
+    this.exitSummaryBtnEl.append(exitListIcon, this.exitCollectedTextEl, this.exitListChevronEl)
+    this.exitSummaryBtnEl.addEventListener('click', () => {
+      this.exitListOpen = !this.exitListOpen
+      this.syncExitListVisibility()
+    })
+
+    this.exitCollectedListEl = document.createElement('div')
+    this.exitCollectedListEl.className = 'ar-nav-chips'
+    this.exitCollectedListEl.style.cssText = `
+      display: none;
+      width: 100%;
+      max-height: 170px;
+      overflow-y: auto;
+      box-sizing: border-box;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      text-align: left;
+    `
+
     this.exitRestartBtnEl = document.createElement('button')
     this.exitRestartBtnEl.type = 'button'
     this.exitRestartBtnEl.className = 'ar-nav-pressable'
     this.exitRestartBtnEl.textContent = STRINGS[this.lang].exitRestartBtn
     this.exitRestartBtnEl.style.cssText = `
       width: 100%;
+      margin-top: 2px;
       padding: 12px 16px;
       border: 0;
       border-radius: 12px;
@@ -1042,9 +1127,121 @@ export class NavigationUI {
       this.exitBadgeEl,
       this.exitTitleEl,
       this.exitSubtitleEl,
+      this.exitSummaryBtnEl,
+      this.exitCollectedListEl,
       this.exitRestartBtnEl
     )
     root.appendChild(this.exitOverlayEl)
+
+    // Exit Confirmation Dialog (triggered by top-left Back button)
+    this.confirmExitOverlayEl = document.createElement('div')
+    this.confirmExitOverlayEl.setAttribute('data-modal', 'confirm-exit')
+    this.confirmExitOverlayEl.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 9998;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      box-sizing: border-box;
+      background: rgba(8, 12, 20, 0.68);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      pointer-events: auto;
+    `
+    this.confirmExitOverlayEl.addEventListener('click', (e) => {
+      if (e.target === this.confirmExitOverlayEl) this.closeConfirmExitModal()
+    })
+
+    const confirmCard = document.createElement('div')
+    confirmCard.style.cssText = `
+      width: 100%;
+      max-width: 320px;
+      box-sizing: border-box;
+      padding: 22px 20px;
+      border-radius: 22px;
+      background: rgba(15, 19, 28, 0.96);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58);
+    `
+    const confirmIcon = document.createElement('div')
+    confirmIcon.style.cssText = `
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      background: rgba(245, 197, 24, 0.14);
+      border: 1px solid rgba(245, 197, 24, 0.35);
+      color: #f5c518;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    `
+    confirmIcon.innerHTML = `
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 17l5-5-5-5M21 12H9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `
+    this.confirmExitTitleEl = document.createElement('div')
+    this.confirmExitTitleEl.textContent = STRINGS[this.lang].confirmExitTitle
+    this.confirmExitTitleEl.style.cssText = 'font-size: 18px; font-weight: 800; line-height: 1.25;'
+    this.confirmExitDescEl = document.createElement('div')
+    this.confirmExitDescEl.textContent = STRINGS[this.lang].confirmExitDesc
+    this.confirmExitDescEl.style.cssText = 'font-size: 13px; color: #cbd5e1; line-height: 1.45;'
+
+    const confirmActions = document.createElement('div')
+    confirmActions.style.cssText = 'width: 100%; display: flex; gap: 8px; margin-top: 6px;'
+
+    this.confirmExitStayBtnEl = document.createElement('button')
+    this.confirmExitStayBtnEl.type = 'button'
+    this.confirmExitStayBtnEl.className = 'ar-nav-pressable'
+    this.confirmExitStayBtnEl.textContent = STRINGS[this.lang].confirmExitStay
+    this.confirmExitStayBtnEl.style.cssText = `
+      flex: 1;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.confirmExitStayBtnEl.addEventListener('click', () => this.closeConfirmExitModal())
+
+    this.confirmExitLeaveBtnEl = document.createElement('button')
+    this.confirmExitLeaveBtnEl.type = 'button'
+    this.confirmExitLeaveBtnEl.className = 'ar-nav-pressable'
+    this.confirmExitLeaveBtnEl.textContent = STRINGS[this.lang].confirmExitLeave
+    this.confirmExitLeaveBtnEl.style.cssText = `
+      flex: 1;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 0;
+      background: #ef4444;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      touch-action: manipulation;
+    `
+    this.confirmExitLeaveBtnEl.addEventListener('click', () => {
+      this.closeConfirmExitModal()
+      callbacks.onConfirmExit()
+    })
+
+    confirmActions.append(this.confirmExitStayBtnEl, this.confirmExitLeaveBtnEl)
+    confirmCard.append(confirmIcon, this.confirmExitTitleEl, this.confirmExitDescEl, confirmActions)
+    this.confirmExitOverlayEl.appendChild(confirmCard)
+    root.appendChild(this.confirmExitOverlayEl)
 
     // Bottom frosted product card above minimap
     this.productCardEl = document.createElement('div')
@@ -1405,7 +1602,42 @@ export class NavigationUI {
       </svg>
     `
 
-    this.minimapFrameEl.append(this.miniTagEl, this.minimapToggleBtnEl, this.minimapZoomBarEl, userPin)
+    this.voiceBtnEl = document.createElement('button')
+    this.voiceBtnEl.type = 'button'
+    this.voiceBtnEl.className = 'ar-nav-pressable'
+    this.voiceBtnEl.style.cssText = `
+      position: absolute;
+      bottom: max(12px, env(safe-area-inset-bottom));
+      left: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 999px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      pointer-events: auto;
+      cursor: pointer;
+      touch-action: manipulation;
+      z-index: 3;
+    `
+    this.syncVoiceButtonVisual(false)
+    this.voiceBtnEl.addEventListener('click', () => {
+      this.voiceEnabled = !this.voiceEnabled
+      this.syncVoiceButtonVisual(this.voiceEnabled)
+      callbacks.onToggleVoice(this.voiceEnabled)
+    })
+
+    this.minimapFrameEl.append(
+      this.miniTagEl,
+      this.minimapToggleBtnEl,
+      this.minimapZoomBarEl,
+      this.voiceBtnEl,
+      userPin
+    )
     root.appendChild(this.minimapFrameEl)
     this.applyStaticLanguage()
 
@@ -1450,6 +1682,7 @@ export class NavigationUI {
     this.stepInfoEl = null
     this.stepPermBtnEl = null
     this.qrBtnEl = null
+    this.backBtnEl = null
     this.voiceBtnEl = null
     this.voiceEnabled = false
     this.langBtnEl = null
@@ -1486,7 +1719,18 @@ export class NavigationUI {
     this.exitBadgeEl = null
     this.exitTitleEl = null
     this.exitSubtitleEl = null
+    this.exitSummaryBtnEl = null
+    this.exitCollectedTextEl = null
+    this.exitListChevronEl = null
+    this.exitCollectedListEl = null
     this.exitRestartBtnEl = null
+    this.exitListOpen = false
+    this.lastExitArgs = null
+    this.confirmExitOverlayEl = null
+    this.confirmExitTitleEl = null
+    this.confirmExitDescEl = null
+    this.confirmExitStayBtnEl = null
+    this.confirmExitLeaveBtnEl = null
     this.drawerTitleEl = null
     this.miniTagEl = null
     this.zoomInBtnEl = null
@@ -1558,6 +1802,7 @@ export class NavigationUI {
     const t = STRINGS[this.lang]
     if (this.selectEl) this.selectEl.setAttribute('aria-label', t.selectDestinationAria)
     if (this.qrBtnEl) this.qrBtnEl.title = t.qrTitle
+    if (this.backBtnEl) this.backBtnEl.title = t.backBtnTitle
     if (this.onboardingTipTextEl) this.onboardingTipTextEl.textContent = t.onboardingTip
     if (this.stepPermBtnEl) this.stepPermBtnEl.textContent = t.stepPermissionBtn
     if (this.scannerStep1TitleEl) this.scannerStep1TitleEl.textContent = t.scannerStep1Title
@@ -1573,7 +1818,15 @@ export class NavigationUI {
     if (this.exitBadgeEl) this.exitBadgeEl.textContent = t.exitBadge
     if (this.exitTitleEl) this.exitTitleEl.textContent = t.exitTitle
     if (this.exitSubtitleEl) this.exitSubtitleEl.textContent = t.exitSubtitle
+    if (this.exitSummaryBtnEl) this.exitSummaryBtnEl.title = t.exitViewListTitle
     if (this.exitRestartBtnEl) this.exitRestartBtnEl.textContent = t.exitRestartBtn
+    if (this.confirmExitTitleEl) this.confirmExitTitleEl.textContent = t.confirmExitTitle
+    if (this.confirmExitDescEl) this.confirmExitDescEl.textContent = t.confirmExitDesc
+    if (this.confirmExitStayBtnEl) this.confirmExitStayBtnEl.textContent = t.confirmExitStay
+    if (this.confirmExitLeaveBtnEl) this.confirmExitLeaveBtnEl.textContent = t.confirmExitLeave
+    if (this.lastExitArgs) {
+      this.renderExitSummary(this.lastExitArgs.stops, this.lastExitArgs.checkedKeys)
+    }
     if (this.cardProgressEl) this.cardProgressEl.title = t.cardViewListTitle
     if (this.cardProximityEl) this.cardProximityEl.textContent = t.cardProximity
     if (this.drawerTitleEl) this.drawerTitleEl.textContent = t.drawerTitle
@@ -1778,14 +2031,97 @@ export class NavigationUI {
     }
   }
 
+  openConfirmExitModal() {
+    if (this.confirmExitOverlayEl) this.confirmExitOverlayEl.style.display = 'flex'
+  }
+
+  closeConfirmExitModal() {
+    if (this.confirmExitOverlayEl) this.confirmExitOverlayEl.style.display = 'none'
+  }
+
+  private syncExitListVisibility() {
+    if (this.exitCollectedListEl) {
+      this.exitCollectedListEl.style.display = this.exitListOpen ? 'flex' : 'none'
+    }
+    if (this.exitSummaryBtnEl) {
+      this.exitSummaryBtnEl.setAttribute('aria-expanded', this.exitListOpen ? 'true' : 'false')
+    }
+    if (this.exitListChevronEl) {
+      this.exitListChevronEl.style.transform = this.exitListOpen ? 'rotate(180deg)' : 'rotate(0deg)'
+    }
+  }
+
+  private renderExitSummary(stops: ActiveStop[], checkedKeys: Set<string>) {
+    const t = STRINGS[this.lang]
+    const products = stops.filter((s) => !s.isExit)
+    const collected = products.filter((s) => checkedKeys.has(s.key))
+    if (this.exitCollectedTextEl) {
+      this.exitCollectedTextEl.textContent = t.exitCollectedLabel(collected.length, products.length)
+    }
+    if (!this.exitCollectedListEl) return
+    this.exitCollectedListEl.innerHTML = ''
+    if (collected.length === 0) {
+      const emptyEl = document.createElement('div')
+      emptyEl.textContent = t.exitCollectedEmpty
+      emptyEl.style.cssText = 'font-size: 12px; color: #94a3b8; text-align: center; padding: 8px 4px;'
+      this.exitCollectedListEl.appendChild(emptyEl)
+      return
+    }
+    collected.forEach((stop) => {
+      const row = document.createElement('div')
+      row.style.cssText = `
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 7px 9px;
+        border-radius: 10px;
+        background: rgba(34, 197, 94, 0.1);
+        border: 1px solid rgba(74, 222, 128, 0.25);
+      `
+      const badge = document.createElement('div')
+      badge.style.cssText =
+        'width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800;'
+      renderBrandFallbackVisual(badge, stop, false)
+
+      const txt = document.createElement('div')
+      txt.style.cssText = 'flex: 1; min-width: 0;'
+      const bEl = document.createElement('div')
+      bEl.textContent = getStopBrandLabel(stop, this.lang)
+      bEl.style.cssText =
+        'font-size: 12px; font-weight: 800; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'
+      const pEl = document.createElement('div')
+      pEl.textContent = getStopProductLabel(stop, this.lang)
+      pEl.style.cssText =
+        'font-size: 11px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'
+      txt.append(bEl, pEl)
+
+      const check = document.createElement('span')
+      check.textContent = '✓'
+      check.style.cssText = 'flex-shrink: 0; font-size: 14px; font-weight: 900; color: #4ade80;'
+
+      row.append(badge, txt, check)
+      this.exitCollectedListEl!.appendChild(row)
+    })
+  }
+
   hideOverlays() {
     this.hideCheckinTicket()
     this.closeRouteDrawer()
+    this.closeConfirmExitModal()
     if (this.exitOverlayEl) this.exitOverlayEl.style.display = 'none'
+    if (this.productCardEl) this.productCardEl.style.display = 'flex'
+    this.exitListOpen = false
+    this.syncExitListVisibility()
   }
 
-  showExitModal() {
+  showExitModal(stops: ActiveStop[] = [], checkedKeys: Set<string> = new Set()) {
     this.hideCheckinTicket()
+    this.closeRouteDrawer()
+    if (this.productCardEl) this.productCardEl.style.display = 'none'
+    this.lastExitArgs = {stops: [...stops], checkedKeys: new Set(checkedKeys)}
+    this.exitListOpen = false
+    this.renderExitSummary(this.lastExitArgs.stops, this.lastExitArgs.checkedKeys)
+    this.syncExitListVisibility()
     if (this.exitOverlayEl) this.exitOverlayEl.style.display = 'flex'
   }
 

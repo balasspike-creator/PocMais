@@ -285,8 +285,7 @@ const selectStop = (index: number, isManual = false) => {
   runtime.lastVoiceDirMode = ''
   runtime.voicePromptedNearKey = ''
   routeTracker.invalidateTargetOnly()
-  visuals.arrowYawReady = false
-  visuals.logoYawReady = false
+  visuals.resetArrowAndLogoMotion()
   ui.resetDirectionAndSignatures()
   ui.hideOverlays()
   if (ui.selectEl) ui.selectEl.value = String(clamped)
@@ -335,8 +334,7 @@ const calibrateAtStation = (station: QrStation | null) => {
     positioning.pendingCalib = calib
     qrScanner.awaitingStartCalib = false
     visuals.eyeLevelArReady = false
-    visuals.logoYawReady = false
-    visuals.arrowYawReady = false
+    visuals.resetArrowAndLogoMotion()
     routeTracker.invalidateTargetOnly()
     if (runtime.checkedInKeys.size === 0 && !runtime.userManuallySelectedStop) {
       runtime.forceReoptimizeAfterQR = true

@@ -24,16 +24,17 @@ const makeAssetLoader = () => ({
 const config = {
   entry: './entry.js',
   output: {
-    filename: 'bundle.js',
+    filename: '[name].[contenthash:8].js',
     path: distPath,
     publicPath: './',
+    clean: true,
   },
   plugins: [
     new HtmlWebpackPlugin({
       template: path.join(srcPath, 'index.html'),
       filename: 'index.html',
       scriptLoading: 'blocking',
-      inject: false,
+      inject: 'body',
     }),
     new CopyWebpackPlugin({
       patterns: [

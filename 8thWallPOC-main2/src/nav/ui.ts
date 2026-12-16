@@ -249,7 +249,7 @@ export class NavigationUI {
   private lastRenderedCardKey = ''
   private currentDirMode: DirectionMode | '' = ''
   private lastDirLabel = ''
-  private lastArrivedPillState = false
+  private lastArrivedPillState: boolean | null = null
   private lastProximityShown = false
 
   create(callbacks: {
@@ -1744,7 +1744,7 @@ export class NavigationUI {
     this.lastRenderedCardKey = ''
     this.currentDirMode = ''
     this.lastDirLabel = ''
-    this.lastArrivedPillState = false
+    this.lastArrivedPillState = null
     this.lastProximityShown = false
     this.minimapExpanded = false
   }
@@ -1755,7 +1755,15 @@ export class NavigationUI {
     this.lastRenderedCardKey = ''
     this.currentDirMode = ''
     this.lastDirLabel = ''
-    this.lastArrivedPillState = false
+    this.lastArrivedPillState = null
+    this.lastProximityShown = false
+    if (this.distPillEl) {
+      this.distPillEl.style.background = '#f5c518'
+      this.distPillEl.style.color = '#111111'
+    }
+    if (this.cardProximityEl) {
+      this.cardProximityEl.style.display = 'none'
+    }
   }
 
   private syncVoiceButtonVisual(enabled: boolean) {

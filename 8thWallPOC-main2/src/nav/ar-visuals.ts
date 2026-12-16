@@ -14,20 +14,20 @@ export const MINIMAP_HEIGHT_RATIO = 0.28
 export const MINIMAP_EXPANDED_RATIO = 0.44
 export const MAX_PIXEL_RATIO = 2
 
-// Single AR Arrow tuning
-export const ARROW_YAW_DEADZONE_RAD = (4.5 * Math.PI) / 180
-export const ARROW_MAX_TURN_SPEED_RAD = 3.2 // responsive around corners without jitter
-export const ARROW_LOCK_DIST_M = 0.75
+// Single AR Arrow tuning (calm & gimbal-stabilized while walking)
+export const ARROW_YAW_DEADZONE_RAD = (7.5 * Math.PI) / 180
+export const ARROW_MAX_TURN_SPEED_RAD = 2.0 // smooth deliberate turns without whipping
+export const ARROW_LOCK_DIST_M = 0.9
 export const ARROW_SCREEN_UP_OFFSET = -0.12
 export const ARROW_EXPANDED_UP_OFFSET = 0.28 // centers arrow cleanly above card when minimap is expanded
-export const ARROW_WAVE_SPEED = 1.15
+export const ARROW_WAVE_SPEED = 1.05
 export const ARROW_MIN_VIEW_TILT_RAD = (28 * Math.PI) / 180
 export const ARROW_MAX_WORLD_TILT_RAD = (62 * Math.PI) / 180
 
 // Target Logo stabilization tuning
-export const LOGO_YAW_LOCK_DIST_M = 1.6
-export const LOGO_YAW_DEADZONE_RAD = (8 * Math.PI) / 180
-export const LOGO_MAX_TURN_SPEED_RAD = 1.5
+export const LOGO_YAW_LOCK_DIST_M = 2.2
+export const LOGO_YAW_DEADZONE_RAD = (12 * Math.PI) / 180
+export const LOGO_MAX_TURN_SPEED_RAD = 0.95
 
 export const ROUTE_MAX_VERTS = 12000
 
@@ -60,10 +60,19 @@ export class ArVisualsController {
   pixelRatioCapAttempts = 0
   pixelRatioCapGaveUp = false
 
-  // Single arrow render sync state
+  // Single arrow render sync & gimbal stabilization state
   arrowGoalYaw = 0
   smoothArrowYaw = 0
   arrowYawReady = false
+  smoothArrowPitch = 0
+  smoothArrowRightX = 1
+  smoothArrowRightZ = 0
+  arrowTiltReady = false
+  arrowAnchorReady = false
+  arrowAnchorPos: Vec3 = {x: 0, y: 1.4, z: 0}
+  arrowAnchorFwd: Vec3 = {x: 0, y: 0, z: -1}
+  arrowAnchorUp: Vec3 = {x: 0, y: 1, z: 0}
+  lastArrowSyncTime = 0
   arrowRender: ArrowRenderState = {
     ready: false,
     distFront: 1.6,
@@ -84,6 +93,9 @@ export class ArVisualsController {
   logoGoalYaw = 0
   logoSmoothYaw = 0
   logoLastYawEid: any = 0
+  logoPosReady = false
+  logoSmoothWorldXZ: Vec2 = {x: 0, z: 0}
+  logoLastPosEid: any = 0
   lastLogoRenderTime = 0
   eyeLevelArY = 0
   eyeLevelArReady = false
@@ -125,6 +137,16 @@ export class ArVisualsController {
     this.minimapZoomScale = clamp(this.minimapZoomScale * factor, 0.65, 2.15)
   }
 
+  resetArrowAndLogoMotion() {
+    this.arrowYawReady = false
+    this.arrowTiltReady = false
+    this.logoYawReady = false
+    this.logoPosReady = false
+    this.logoLastPosEid = 0
+    this.logoLastYawEid = 0
+    this.lastLogoRenderTime = 0
+  }
+
   reset() {
     this.logoBaseSwing.clear()
     this.logoCenterLocal.clear()
@@ -132,6 +154,9 @@ export class ArVisualsController {
     this.logoGoalYaw = 0
     this.logoSmoothYaw = 0
     this.logoLastYawEid = 0
+    this.logoPosReady = false
+    this.logoSmoothWorldXZ = {x: 0, z: 0}
+    this.logoLastPosEid = 0
     this.lastLogoRenderTime = 0
     this.eyeLevelArY = 0
     this.eyeLevelArReady = false
@@ -140,6 +165,12 @@ export class ArVisualsController {
     this.arrowGoalYaw = 0
     this.smoothArrowYaw = 0
     this.arrowYawReady = false
+    this.smoothArrowPitch = 0
+    this.smoothArrowRightX = 1
+    this.smoothArrowRightZ = 0
+    this.arrowTiltReady = false
+    this.arrowAnchorReady = false
+    this.lastArrowSyncTime = 0
     this.arrowRender.ready = false
     this.miniCamera = null
     this.pixelRatioCapAttempts = 0
@@ -306,6 +337,72 @@ export class ArVisualsController {
     if (this.arrowObject) this.arrowObject.visible = showAR
   }
 
+  private updateArrowCameraAnchor(camPos: Vec3, camFwd3D: Vec3, camUp3D: Vec3) {
+    const now = performance.now()
+    const dt = this.lastArrowSyncTime
+      ? clamp((now - this.lastArrowSyncTime) / 1000, 0.001, 0.1)
+      : 0.016
+    this.lastArrowSyncTime = now
+
+    const fl = Math.hypot(camFwd3D.x, camFwd3D.y, camFwd3D.z) || 1
+    const rawFx = camFwd3D.x / fl
+    const rawFy = camFwd3D.y / fl
+    const rawFz = camFwd3D.z / fl
+
+    const ul = Math.hypot(camUp3D.x, camUp3D.y, camUp3D.z) || 1
+    const rawUx = camUp3D.x / ul
+    const rawUy = camUp3D.y / ul
+    const rawUz = camUp3D.z / ul
+
+    const jumpDist = Math.hypot(
+      camPos.x - this.arrowAnchorPos.x,
+      camPos.y - this.arrowAnchorPos.y,
+      camPos.z - this.arrowAnchorPos.z
+    )
+
+    if (!this.arrowAnchorReady || jumpDist > 0.8) {
+      this.arrowAnchorPos = {x: camPos.x, y: camPos.y, z: camPos.z}
+      this.arrowAnchorFwd = {x: rawFx, y: rawFy, z: rawFz}
+      this.arrowAnchorUp = {x: rawUx, y: rawUy, z: rawUz}
+      this.arrowAnchorReady = true
+      return
+    }
+
+    // Separate horizontal tracking from vertical footstep bounce so walking never shakes the arrow vertically.
+    const posXZAlpha = 1 - Math.exp(-8.5 * dt)
+    const posYAlpha = 1 - Math.exp(-2.8 * dt)
+    this.arrowAnchorPos.x += (camPos.x - this.arrowAnchorPos.x) * posXZAlpha
+    this.arrowAnchorPos.z += (camPos.z - this.arrowAnchorPos.z) * posXZAlpha
+    this.arrowAnchorPos.y += (camPos.y - this.arrowAnchorPos.y) * posYAlpha
+
+    // Adaptive angular damping: heavily damps small walking wobble (< 8 deg), yet snaps fast on intentional turns.
+    const dot = clamp(
+      this.arrowAnchorFwd.x * rawFx +
+        this.arrowAnchorFwd.y * rawFy +
+        this.arrowAnchorFwd.z * rawFz,
+      -1,
+      1
+    )
+    const angDeg = (Math.acos(dot) * 180) / Math.PI
+    const fwdRate =
+      angDeg <= 8 ? 3.0 : angDeg <= 28 ? 3.0 + ((angDeg - 8) / 20) * 15.0 : 24.0
+    const fwdAlpha = 1 - Math.exp(-fwdRate * dt)
+
+    const nx = this.arrowAnchorFwd.x + (rawFx - this.arrowAnchorFwd.x) * fwdAlpha
+    const ny = this.arrowAnchorFwd.y + (rawFy - this.arrowAnchorFwd.y) * fwdAlpha
+    const nz = this.arrowAnchorFwd.z + (rawFz - this.arrowAnchorFwd.z) * fwdAlpha
+    const nl = Math.hypot(nx, ny, nz) || 1
+    this.arrowAnchorFwd = {x: nx / nl, y: ny / nl, z: nz / nl}
+
+    // Gently damp roll/up jitter so hand twist doesn't bounce the arrow vertically.
+    const upAlpha = 1 - Math.exp(-4.0 * dt)
+    const ux = this.arrowAnchorUp.x + (rawUx - this.arrowAnchorUp.x) * upAlpha
+    const uy = this.arrowAnchorUp.y + (rawUy - this.arrowAnchorUp.y) * upAlpha
+    const uz = this.arrowAnchorUp.z + (rawUz - this.arrowAnchorUp.z) * upAlpha
+    const uLen = Math.hypot(ux, uy, uz) || 1
+    this.arrowAnchorUp = {x: ux / uLen, y: uy / uLen, z: uz / uLen}
+  }
+
   syncArrowsToCameraTransform(
     world: any,
     camPos: Vec3,
@@ -316,15 +413,20 @@ export class ArVisualsController {
     const ar = this.arrowRender
     if (!ar.ready) return
 
-    const horizFwdLen = Math.hypot(camFwd3D.x, camFwd3D.z)
+    this.updateArrowCameraAnchor(camPos, camFwd3D, camUp3D)
+    const sPos = this.arrowAnchorPos
+    const sFwd = this.arrowAnchorFwd
+    const sUp = this.arrowAnchorUp
+
+    const horizFwdLen = Math.hypot(sFwd.x, sFwd.z)
     const blendFwd: Vec3 =
       horizFwdLen > 0.1
         ? {
-            x: camFwd3D.x * 0.72 + (camFwd3D.x / horizFwdLen) * 0.28,
-            y: clamp(camFwd3D.y, -0.55, 0.45) * 0.72,
-            z: camFwd3D.z * 0.72 + (camFwd3D.z / horizFwdLen) * 0.28,
+            x: sFwd.x * 0.72 + (sFwd.x / horizFwdLen) * 0.28,
+            y: clamp(sFwd.y, -0.5, 0.4) * 0.72,
+            z: sFwd.z * 0.72 + (sFwd.z / horizFwdLen) * 0.28,
           }
-        : camFwd3D
+        : sFwd
     const bfLen = Math.hypot(blendFwd.x, blendFwd.y, blendFwd.z) || 1
     const fwdX = blendFwd.x / bfLen
     const fwdY = blendFwd.y / bfLen
@@ -334,9 +436,9 @@ export class ArVisualsController {
       ar.pulseAmp > 0 ? Math.sin((performance.now() / 1000) * Math.PI * 2 * 0.9) * ar.pulseAmp : 0
     const upOff = ar.distFront * ar.upRatio
 
-    const centerX = camPos.x + fwdX * ar.distFront + camUp3D.x * upOff + ar.stepDir.x * pulseOffset
-    const centerY = camPos.y + fwdY * ar.distFront + camUp3D.y * upOff + ar.stepDir.y * pulseOffset
-    const centerZ = camPos.z + fwdZ * ar.distFront + camUp3D.z * upOff + ar.stepDir.z * pulseOffset
+    const centerX = sPos.x + fwdX * ar.distFront + sUp.x * upOff + ar.stepDir.x * pulseOffset
+    const centerY = sPos.y + fwdY * ar.distFront + sUp.y * upOff + ar.stepDir.y * pulseOffset
+    const centerZ = sPos.z + fwdZ * ar.distFront + sUp.z * upOff + ar.stepDir.z * pulseOffset
 
     const arrowObj = this.arrowObject
     if (arrowObj) {
@@ -413,8 +515,9 @@ export class ArVisualsController {
         }
         const diff = normalizeAngle(this.arrowGoalYaw - this.smoothArrowYaw)
         const maxStep = ARROW_MAX_TURN_SPEED_RAD * p.dt
+        const arrowRotAlpha = 1 - Math.exp(-3.8 * clamp(p.dt, 0.001, 0.1))
         this.smoothArrowYaw = normalizeAngle(
-          this.smoothArrowYaw + clamp(diff * p.rotAlpha, -maxStep, maxStep)
+          this.smoothArrowYaw + clamp(diff * arrowRotAlpha, -maxStep, maxStep)
         )
       }
     }
@@ -422,13 +525,36 @@ export class ArVisualsController {
     const arYaw = normalizeAngle(this.smoothArrowYaw - p.navYawFix)
     const qYaw = quatFromAxisAngle(0, 1, 0, arYaw)
 
-    const camPitch = Math.asin(clamp(p.camFwd3D.y, -0.96, 0.96))
+    // Use heavily damped pitch & tilt axis so walking step bounce never rocks the arrow in 3D.
+    const rawCamPitch = Math.asin(
+      clamp(this.arrowAnchorReady ? this.arrowAnchorFwd.y : p.camFwd3D.y, -0.96, 0.96)
+    )
+    const rawRightX = -p.camRealFz
+    const rawRightZ = p.camRealFx
+    const safeDt = clamp(p.dt, 0.001, 0.1)
+    if (!this.arrowTiltReady) {
+      this.smoothArrowPitch = rawCamPitch
+      this.smoothArrowRightX = rawRightX
+      this.smoothArrowRightZ = rawRightZ
+      this.arrowTiltReady = true
+    } else {
+      if (Math.abs(rawCamPitch - this.smoothArrowPitch) > (2.5 * Math.PI) / 180) {
+        this.smoothArrowPitch += (rawCamPitch - this.smoothArrowPitch) * (1 - Math.exp(-2.8 * safeDt))
+      }
+      const rAlpha = 1 - Math.exp(-3.5 * safeDt)
+      const rx = this.smoothArrowRightX + (rawRightX - this.smoothArrowRightX) * rAlpha
+      const rz = this.smoothArrowRightZ + (rawRightZ - this.smoothArrowRightZ) * rAlpha
+      const rl = Math.hypot(rx, rz) || 1
+      this.smoothArrowRightX = rx / rl
+      this.smoothArrowRightZ = rz / rl
+    }
+
     const configuredTiltRad = ((p.inclinacaoSeta ?? 35) * Math.PI) / 180
     const baseViewTilt = Math.max(ARROW_MIN_VIEW_TILT_RAD, configuredTiltRad)
-    const effectiveTiltRad = clamp(baseViewTilt + camPitch, 0.1, ARROW_MAX_WORLD_TILT_RAD)
+    const effectiveTiltRad = clamp(baseViewTilt + this.smoothArrowPitch, 0.1, ARROW_MAX_WORLD_TILT_RAD)
 
-    const camRightX = -p.camRealFz
-    const camRightZ = p.camRealFx
+    const camRightX = this.smoothArrowRightX
+    const camRightZ = this.smoothArrowRightZ
     const qTilt = quatFromAxisAngle(camRightX, 0, camRightZ, effectiveTiltRad)
     const arrowQ = mulQuat(qTilt, qYaw)
 
@@ -845,35 +971,60 @@ export class ArVisualsController {
           this.savedLogoMatrixWorld.copy(logoObj.matrixWorld)
         }
 
+        const logoNow = performance.now()
+        const logoDt = this.lastLogoRenderTime
+          ? clamp((logoNow - this.lastLogoRenderTime) / 1000, 0.001, 0.1)
+          : 0.016
+        this.lastLogoRenderTime = logoNow
+
         if (!this.eyeLevelArReady) {
           this.eyeLevelArY = renderCamY
           this.eyeLevelArReady = true
-        } else if (Math.abs(renderCamY - this.eyeLevelArY) > 0.05) {
-          this.eyeLevelArY += (renderCamY - this.eyeLevelArY) * 0.015
+        } else {
+          // Very slow dt-independent eye-level filter (~1.2s) suppresses walking head bob completely.
+          const yAlpha = 1 - Math.exp(-0.85 * logoDt)
+          this.eyeLevelArY += (renderCamY - this.eyeLevelArY) * yAlpha
         }
 
         if (showLogoAR) {
-          // Pure physical world XZ anchor (zero dependence on camera hand sway or delta deadband)
-          const centerArXZ = params.getTargetArWorldXZ(
+          const rawCenterArXZ = params.getTargetArWorldXZ(
             this.activeTargetWorldPos.x,
             this.activeTargetWorldPos.z
           )
+          // Smooth target world anchor so step-calibrated SLAM scale/PDR updates never jerk the logo frame-to-frame.
+          if (
+            !this.logoPosReady ||
+            this.logoLastPosEid !== this.activeTargetEid ||
+            Math.hypot(
+              rawCenterArXZ.x - this.logoSmoothWorldXZ.x,
+              rawCenterArXZ.z - this.logoSmoothWorldXZ.z
+            ) > 4.0
+          ) {
+            this.logoSmoothWorldXZ = {x: rawCenterArXZ.x, z: rawCenterArXZ.z}
+            this.logoPosReady = true
+            this.logoLastPosEid = this.activeTargetEid
+          } else {
+            const dxAnchor = rawCenterArXZ.x - this.logoSmoothWorldXZ.x
+            const dzAnchor = rawCenterArXZ.z - this.logoSmoothWorldXZ.z
+            if (Math.hypot(dxAnchor, dzAnchor) > 0.015) {
+              const anchorAlpha = 1 - Math.exp(-4.0 * logoDt)
+              this.logoSmoothWorldXZ.x += dxAnchor * anchorAlpha
+              this.logoSmoothWorldXZ.z += dzAnchor * anchorAlpha
+            }
+          }
+          const centerArXZ = this.logoSmoothWorldXZ
           const centerLocal = this.getLogoCenterLocal(this.activeTargetEid, logoObj)
           const baseSwing = this.getLogoBaseSwing(ecs, world, this.activeTargetEid)
-
-          const logoNow = performance.now()
-          const logoDt = this.lastLogoRenderTime
-            ? clamp((logoNow - this.lastLogoRenderTime) / 1000, 0.001, 0.1)
-            : 0.016
-          this.lastLogoRenderTime = logoNow
 
           if (this.logoLastYawEid !== this.activeTargetEid) {
             this.logoLastYawEid = this.activeTargetEid
             this.logoYawReady = false
           }
 
-          const viewDx = renderCamX - centerArXZ.x
-          const viewDz = renderCamZ - centerArXZ.z
+          const viewRefX = this.arrowAnchorReady ? this.arrowAnchorPos.x : renderCamX
+          const viewRefZ = this.arrowAnchorReady ? this.arrowAnchorPos.z : renderCamZ
+          const viewDx = viewRefX - centerArXZ.x
+          const viewDz = viewRefZ - centerArXZ.z
           const viewDist = Math.hypot(viewDx, viewDz)
           const offsetRad = ((this.logoOffsetDeg || 0) * Math.PI) / 180
 
@@ -889,8 +1040,9 @@ export class ArVisualsController {
             }
             const yawDiff = normalizeAngle(this.logoGoalYaw - this.logoSmoothYaw)
             const maxStep = LOGO_MAX_TURN_SPEED_RAD * logoDt
+            const yawAlpha = 1 - Math.exp(-3.0 * logoDt)
             this.logoSmoothYaw = normalizeAngle(
-              this.logoSmoothYaw + clamp(yawDiff * 0.18, -maxStep, maxStep)
+              this.logoSmoothYaw + clamp(yawDiff * yawAlpha, -maxStep, maxStep)
             )
           }
 
@@ -904,10 +1056,9 @@ export class ArVisualsController {
             w: cy * baseSwing.w - sy * baseSwing.y,
           }
 
-          // Gentle ±6% scale pulse when < 4m / arrived; compute rotCenter with scaled dimensions
-          // so off-center GLBs pulse around their visual center rather than orbiting.
-          const pulseActive = this.arrowRender.nearTarget || this.arrowRender.arrivedNow
-          const pulseFactor = pulseActive ? 1 + Math.sin(logoNow * 0.0055) * 0.06 : 1
+          // Subtle ±2% breathing pulse only while approaching (< 4m, stops once arrived so logo stays steady).
+          const pulseActive = this.arrowRender.nearTarget && !this.arrowRender.arrivedNow
+          const pulseFactor = pulseActive ? 1 + Math.sin(logoNow * 0.0028) * 0.02 : 1
           const pulseSx = savedSx * pulseFactor
           const pulseSy = savedSyScale * pulseFactor
           const pulseSz = savedSz * pulseFactor
